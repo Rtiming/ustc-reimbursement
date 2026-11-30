@@ -119,7 +119,12 @@ def resolve_material_roots(root, overrides=None, *, for_setup=False):
             'installation_material_root',
             '试用包首次安装须显式给material-root，不自动授权工具父目录',
         )
-    default = saved['material_root'] if saved else root / 'materials' if portable else root.parent
+    # 活动目录中的工具可归入业务模块，授权资料根不应随工具多一层目录而缩到模块内。
+    activity_root = next(
+        (parent for parent in root.parents if (parent / '.activity-workspace-root').is_file()),
+        root.parent,
+    )
+    default = saved['material_root'] if saved else root / 'materials' if portable else activity_root
     values = overrides or [default]
     return list(dict.fromkeys(Path(value).expanduser().resolve() for value in values))
 

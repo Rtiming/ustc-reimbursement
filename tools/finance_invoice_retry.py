@@ -9,13 +9,17 @@ import json
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from invoice_identity import source_identity, source_matches
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = 'ustc-finance-invoice-retry-v1'
 PLAN_SCHEMA = 'ustc-finance-invoice-retry-plan-v1'
+CONFIRM_ACTIONS = ('cleanup', 'reidentify', 'release')
+PLAN_ACTIONS = ('refresh', *CONFIRM_ACTIONS)
 BUTTON_KEYS = ['caption','captionTag','pre_compute','pre_check','call_proc','check_func','procs','post_check','acts','affects','jscontent','clickquery','clickqueryhint','autojump','btn_type','customFunc','hint']
 
 
@@ -160,14 +164,159 @@ def native_field(row, key):
     return row.get('t.' + key, row.get(key))
 
 
-def preview(request, manifest, pool_receipt, recognition_receipt, inspection):
-    from finance_invoice_reconcile import grid_scope, validate_sources, invoice_number
+def registered_release_authorization(case_path):
+    case_path = Path(case_path).resolve()
+    registered = load(case_path).get('material_context', {}).get('pool_release_authorization')
+    if not isinstance(registered, dict) or not isinstance(registered.get('path'), str):
+        raise ValueError('本案未登记pool_release_authorization')
+    path = (case_path.parent / registered['path']).resolve()
+    if not path.is_relative_to(case_path.parent) or path.suffix.lower() != '.json':
+        raise ValueError('授权文件须在来源案件私有目录内')
+    return {'path': str(path), 'sha256': registered.get('sha256')}
+
+
+def release_amount(value):
+    plain = text(value)
+    if not re.fullmatch(r'-?[0-9]+(?:\.[0-9]{1,2})?', plain):
+        raise ValueError('票面金额须为精确到分的十进制金额')
+    return Decimal(plain)
+
+
+def release_authorization(request, at):
+    ref = request.get('pool_release_authorization')
+    if not isinstance(ref, dict) or not isinstance(ref.get('path'), str) or sha(ref['path']) != ref.get('sha256'):
+        raise ValueError('本案释放授权缺失或SHA不符')
+    authorization = load(ref['path'])
+    who = request['expected_userid']
+    if authorization.get('case_id') != request['case_id'] or authorization.get('expected_userid') != who:
+        raise ValueError('释放授权与来源案件或账号不符')
+    dest = authorization.get('destination') or {}
+    if (authorization.get('reason') != 'cross_account_transfer'
+            or not re.fullmatch(r'[A-Za-z0-9_-]+', str(dest.get('case_id', '')))
+            or dest['case_id'] == request['case_id']
+            or not re.fullmatch(r'[A-Za-z0-9]{2,40}', str(dest.get('userid', '')))
+            or dest['userid'].casefold() == who.casefold()):
+        raise ValueError('释放授权须登记不同案件及不同账号的跨账号去向')
+    if any(not isinstance(authorization.get(key), str) or not authorization[key].strip() for key in ('owner_quote', 'source_ref')):
+        raise ValueError('释放授权须登记本人原话及出处')
+    authorized_at = parse_observed_time(authorization.get('authorized_at'))
+    expires = parse_observed_time(authorization.get('expires_at'))
+    if (authorized_at.utcoffset() != timedelta(0) or expires.utcoffset() != timedelta(0)
+            or not authorized_at <= at < expires <= authorized_at + timedelta(hours=72)):
+        raise ValueError('释放授权尚未生效、已过期或超出72小时')
+    invoices = authorization.get('invoices')
+    if not isinstance(invoices, list) or not 1 <= len(invoices) <= 20:
+        raise ValueError('授权须精确列出1至20张票')
+    entries = {}
+    for item in invoices:
+        number = item.get('invoice_number')
+        identity = source_identity({'invoice_number_candidates': [number], 'invoice_code': item.get('invoice_code')}, True)
+        source_sha = item.get('source_sha256')
+        if not isinstance(source_sha, str) or not re.fullmatch(r'[a-f0-9]{64}', source_sha) or identity in entries:
+            raise ValueError('授权票号或原件SHA无效或重复')
+        entries[identity] = (source_sha, release_amount(item.get('amount')))
+    if len({entry[0] for entry in entries.values()}) != len(entries):
+        raise ValueError('授权原件SHA不能重复')
+    return authorization, entries, expires
+
+
+def require_live_release_authorization(plan, case_path):
+    request = plan['request']
+    mode = load(case_path).get('material_context', {}).get('execution_mode') or {}
+    if sys.platform == 'darwin' and mode.get('mode') == 'full_control':
+        raise ValueError('本人票池释放要求本案采用静默模式')
+    if registered_release_authorization(case_path) != request.get('pool_release_authorization'):
+        raise ValueError('本案登记的释放授权已改变或撤回')
+    authorization, _, _ = release_authorization(request, datetime.now(timezone.utc))
+    return authorization
+
+
+def foreground_sample():
+    if sys.platform == 'win32':
+        from windows_edge_bridge import request
+        observed = request('inventory').get('host_foreground')
+        if not isinstance(observed, dict) or any(type(observed.get(k)) is not int or observed[k] <= 0 for k in ('hwnd', 'pid')):
+            raise ValueError('Windows Native Messaging主机未回传有效前台窗口和进程号')
+        return {'source': 'native_messaging_host', 'hwnd': observed['hwnd'], 'pid': observed['pid']}
+    result = subprocess.run(['/usr/bin/lsappinfo', 'front'], check=True,
+                            capture_output=True, text=True, timeout=5).stdout.strip()
+    if not result:
+        raise ValueError('lsappinfo未取得前台应用')
+    return {'source': 'lsappinfo front', 'front': result}
+
+
+def phase_timing(started, monotonic_start, stage):
+    return {'started_at_utc': started.isoformat(),
+            'finished_at_utc': datetime.now(timezone.utc).isoformat(),
+            'total_seconds': round(time.monotonic() - monotonic_start, 3),
+            'stage': stage, 'server_wait_seconds': 0.0}
+
+
+def elapsed_receipt(receipt):
+    if not isinstance(receipt.get('created_at_utc'), str) or not isinstance(receipt.get('executed_at_utc'), str):
+        return None
+    return max(0.0, (parse_observed_time(receipt['executed_at_utc']) - parse_observed_time(receipt['created_at_utc'])).total_seconds())
+
+
+def release_timing(confirmed, readback_clock, pool, recognition):
+    timings = confirmed.get('timing') or {}
+    stages = dict.fromkeys(('inspect', 'preview', 'release', 'confirm', 'readback'))
+    stages.update(timings.get('stages_seconds', {}))
+    readback_seconds = [elapsed_receipt(pool), elapsed_receipt(recognition), readback_clock['total_seconds']]
+    if None not in readback_seconds:
+        stages['readback'] = round(sum(readback_seconds), 3)
+    started = timings.get('sequence_started_at_utc')
+    finished = readback_clock['finished_at_utc']
+    return {**readback_clock, 'started_at_utc': started, 'finished_at_utc': finished,
+            'total_seconds': round((parse_observed_time(finished) - parse_observed_time(started)).total_seconds(), 3) if started else None,
+            'stages_seconds': stages,
+            'tool_seconds': round(sum(stages.values()), 3) if None not in stages.values() else None}
+
+
+def require_release_page(observed, target_guids=None):
+    page = observed.get('release_page') or {}
+    selected = page.get('selected_guids')
+    if (page.get('clear') is not True or target_guids is not None
+            and (not isinstance(selected, list) or any(guid not in target_guids for guid in selected))):
+        raise ValueError('当前有报销单上下文、未处理弹框、未知勾选或目标外勾选；保留现场')
+
+
+def release_inventory(pool_rows, recognition_rows):
+    inventories = {}
+    for grid, key, rows in [('53', 'tk_guid', pool_rows), ('113', 'tk_filecode', recognition_rows)]:
+        entries = {}
+        for row in rows:
+            value = native_field(row, key)
+            if not isinstance(value, str) or not value or value in entries:
+                raise ValueError(f'完整{grid}库存的原生标识缺失或重复')
+            entries[value] = digest(row)
+        inventories[grid] = entries
+    return inventories
+
+
+def preview(request, manifest, pool_receipt, recognition_receipt, inspection, *, release_now=None):
+    if request.get('action') != 'release':
+        return _preview(request, manifest, pool_receipt, recognition_receipt, inspection)
+    try:
+        return _preview(request, manifest, pool_receipt, recognition_receipt, inspection,
+                        release_now=release_now or datetime.now(timezone.utc))
+    except (ValueError, OSError, KeyError, TypeError, AttributeError) as error:
+        return {'schema': PLAN_SCHEMA, 'case_id': request.get('case_id'), 'action': 'release',
+                'request': request, 'ready': False, 'readiness_reasons': [str(error)],
+                'executed': False, 'system_write': False, 'selection_write': False}
+
+
+def _preview(request, manifest, pool_receipt, recognition_receipt, inspection, *, release_now=None):
+    from finance_invoice_reconcile import grid_scope, validate_sources
     from finance_surface import parse_recognition_error
     request = validate_request(request)
     native = body(inspection).get('business_transport') == 'native_http'
     action, grid = request.get('action'), request['grid']
-    if action not in ('refresh', 'reidentify', 'cleanup'):
-        raise ValueError('预览action只支持refresh/reidentify/cleanup')
+    if action not in PLAN_ACTIONS:
+        raise ValueError('预览action只支持refresh/reidentify/cleanup/release')
+    release = action == 'release'
+    if release and (grid != '53' or not native):
+        raise ValueError('正常票释放仅支持53表固定HTTP入口')
     if manifest.get('case_id') != request['case_id'] or manifest.get('expected_userid') != request['expected_userid']:
         raise ValueError('候选manifest必须同案同账号')
     sources = {source_identity(s, True): s for s in validate_sources(manifest, True, allow_medical=True)}
@@ -190,6 +339,28 @@ def preview(request, manifest, pool_receipt, recognition_receipt, inspection):
     full_rows = pool['rows'] if grid == '53' else recognition['rows']
     if observed['grid'].get('records') != len(full_rows):
         raise ValueError('当前记录数与完整基线不同，须更新完整回执')
+    release_fields = {}
+    if release:
+        _, authorized, expires = release_authorization(request, release_now)
+        supplied_identities = [source_identity({'invoice_number_candidates': [item.get('invoice_number')],
+                                                 'invoice_code': item.get('invoice_code')}, True) for item in supplied]
+        if len(supplied_identities) != len(authorized) or set(supplied_identities) != set(authorized):
+            raise ValueError('释放目标集合须与授权完全一致')
+        require_release_page(observed, [item.get('native_guid') for item in supplied])
+        contract = load(ROOT/'data/finance_retry_contract.json')['grids']['53']
+        if observed.get('definition_sha256') != contract['definition_sha256'] or observed.get('buttonDefinitions') != [contract['cleanup_button']]:
+            raise ValueError('53原生批量删除定义与固定合同不符')
+        if len(observed.get('grids', [])) != 2:
+            raise ValueError('释放检查须取得完整双库存')
+        for number, old in [('53', pool), ('113', recognition)]:
+            _, current_grid, current_scope = grid_scope(inspection, number, request['expected_userid'])
+            if not current_scope['complete'] or sorted(map(digest, current_grid['rows'])) != sorted(map(digest, old['rows'])):
+                raise ValueError(f'完整{number}基线与当前检查不符')
+        release_fields = {
+            'authorization_checked_at_utc': release_now.isoformat(),
+            'authorization_expires_at_utc': expires.isoformat(),
+            'release_baseline': release_inventory(pool['rows'], recognition['rows']),
+        }
     targets, used = [], set()
     for item in supplied:
         number, source_sha = item.get('invoice_number'), item.get('source_sha256')
@@ -207,7 +378,20 @@ def preview(request, manifest, pool_receipt, recognition_receipt, inspection):
         if len(matches) != 1 or len(current) != 1 or matches[0] != current[0]:
             raise ValueError('目标未唯一出现在当前页或与完整基线不同')
         row = matches[0]
-        if grid == '53':
+        if release:
+            if [r for r in full_rows if source_matches(r, source)] != [row]:
+                raise ValueError(f'{number}：目标票号与完整票池原生行未唯一对应')
+            if native_field(row, 'tk_mod_flag') != 'NORMAL' or native_field(row, 'auth_rst_desc') != '正常(已认证)':
+                raise ValueError(f'{number}：仅释放正常已认证的发票')
+            if text(native_field(row, 'serial_no')) or text(native_field(row, 'PC_Has_chosen')) not in ('', 'N', '0'):
+                raise ValueError(f'{number}：已绑定单据或已选')
+            expected_sha, expected_amount = authorized[identity]
+            if (source_sha != expected_sha or release_amount(native_field(row, 'tk_total_amt')) != expected_amount
+                    or source.get('total_amount') is not None and release_amount(source['total_amount']) != expected_amount):
+                raise ValueError(f'{number}：原件SHA或票面金额与授权不符')
+            error = None
+            scope = '仅从当前账号票池移出所列正常票；保留原件和其他账号，目标账号上传另行办理'
+        elif grid == '53':
             if action != 'cleanup' or not source_matches(row, source):
                 raise ValueError('53仅支持明确票号异常记录清理')
             flag = text(native_field(row, 'tk_mod_flag'))
@@ -275,7 +459,7 @@ def preview(request, manifest, pool_receipt, recognition_receipt, inspection):
             reasons.append('删除入口没有明确原生确认步骤')
         if action == 'reidentify' and (definition.get('pre_check') is not True or not definition.get('check_func') or definition.get('clickquery') is not False):
             reasons.append('重识别原生守卫或确认合同改变')
-    return {**({'business_transport':'native_http'} if native else {}), 'schema': PLAN_SCHEMA, 'case_id': request['case_id'], 'action': action, 'request': request,
+    return {**release_fields, **({'business_transport':'native_http'} if native else {}), 'schema': PLAN_SCHEMA, 'case_id': request['case_id'], 'action': action, 'request': request,
         'ready': not reasons, 'readiness_reasons': reasons, 'targets': targets, 'before_selected_row_ids': selected,
         'button_definition': definition, 'refresh_control': refresh_control,
         'selection_callbacks': observed.get('selectionCallbacks'),
@@ -290,8 +474,10 @@ def validate_plan(plan, expected_action=None):
     if not isinstance(plan, dict) or plan.get('schema') != PLAN_SCHEMA or plan.get('case_id') != plan.get('request', {}).get('case_id'):
         raise ValueError('须为同案正式异常处理预览计划')
     validate_request(plan['request'])
-    if plan.get('action') not in ('refresh', 'reidentify', 'cleanup') or plan['action'] != plan['request'].get('action'):
+    if plan.get('action') not in PLAN_ACTIONS or plan['action'] != plan['request'].get('action'):
         raise ValueError('计划动作与请求不同')
+    if plan['action'] == 'release' and (plan.get('business_transport') != 'native_http' or plan['request']['grid'] != '53'):
+        raise ValueError('正常票释放仅支持53表固定HTTP入口')
     if expected_action and plan['action'] != expected_action:
         raise ValueError('执行动作与已预览计划不同')
     if plan.get('ready') is not True:
@@ -312,8 +498,10 @@ def verify_plan_evidence(plan):
             validate_error_binding(target['native_upload_binding'],plan['case_id'],plan['request']['expected_userid'])
         if sha(target['source_path']) != target['source_sha256']:
             raise ValueError('目标原件SHA已变化')
-    rebuilt = preview(*(load(evidence[k]['path']) for k in ('request', 'manifest', 'pool', 'recognition', 'inspection')))
-    if {k: v for k, v in plan.items() if k != 'inputs_evidence'} != rebuilt:
+    release_now = parse_observed_time(plan['authorization_checked_at_utc']) if plan['action'] == 'release' else None
+    rebuilt = preview(*(load(evidence[k]['path']) for k in ('request', 'manifest', 'pool', 'recognition', 'inspection')),
+                      release_now=release_now)
+    if {k: v for k, v in plan.items() if k not in {'inputs_evidence', 'timing'}} != rebuilt:
         raise ValueError('计划内容与冻结输入重建结果不同')
 
 
@@ -475,7 +663,7 @@ def validate_readback_evidence(plan, pool_receipt, recognition_receipt, receipt)
     _, recognition, rs = grid_scope(recognition_receipt, '113', req['expected_userid'])
     if not ps['complete'] or not rs['complete']:
         raise ValueError('处理后回读必须为完整票池和识别明细')
-    expected_action = 'confirm' if plan['action'] in ('cleanup', 'reidentify') else plan['action']
+    expected_action = 'confirm' if plan['action'] in CONFIRM_ACTIONS else plan['action']
     expected_phase = {'confirm': 'confirm_button_returned', 'refresh': 'refresh_button_returned', 'reidentify': 'button_returned'}[expected_action]
     if plan.get('business_transport')=='native_http':
         expected_phase = 'confirm_http_received' if expected_action=='confirm' else 'refresh_http_received'
@@ -488,6 +676,12 @@ def validate_readback_evidence(plan, pool_receipt, recognition_receipt, receipt)
         expected_phase='confirm_http_rejected'
     if action.get('case_id') != plan['case_id'] or action.get('action') != expected_action or action.get('marker', {}).get('plan_digest') != digest(plan) or action.get('marker', {}).get('phase') != expected_phase:
         raise ValueError('处理后回读动作、计划或执行阶段不符；cleanup/reidentify须引用confirm')
+    if plan['action'] == 'release':
+        if action.get('marker', {}).get('action') != 'release':
+            raise ValueError('回读须引用原释放确认标记')
+        from finance_invoice_reconcile import unwrap
+        for capture in (pool_receipt, recognition_receipt):
+            require_release_page(unwrap(capture))
     executed = parse_observed_time(receipt.get('executed_at_utc'))
     for label, scope in [('pool', ps), ('recognition', rs)]:
         observed = parse_observed_time(scope.get('observed_at'))
@@ -512,17 +706,32 @@ def readback(plan, pool_receipt, recognition_receipt, receipt):
         pool_matches = [r for r in pool['rows'] if source_matches(r, source)]
         recognition_matches = [r for r in recognition['rows'] if native_field(r, 'show_filename') == target.get('native_filename',target['source_sha256']+'.pdf')]
         reserved = target.get('recognition_error', {}).get('error_type') == 'duplicate_reserved_invoice' if target.get('recognition_error') else False
-        result.append({**target, 'native_record_absent': not exact, 'native_target_fields_unchanged': exact == [target['native_row']], 'pool_rows': pool_matches, 'recognition_rows': recognition_matches,
+        absent = not exact and (plan['action'] != 'release' or not pool_matches)
+        result.append({**target, 'native_record_absent': absent, 'native_target_fields_unchanged': exact == [target['native_row']], 'pool_rows': pool_matches, 'recognition_rows': recognition_matches,
             'recognition_errors': [parse_recognition_error(native_field(r,'show_err_msg')) for r in recognition_matches],
             'authenticated_pool_record': len(pool_matches)==1 and not recognition_matches and native_field(pool_matches[0],'tk_mod_flag')=='NORMAL' and native_field(pool_matches[0],'auth_rst_desc')=='正常(已认证)',
             'recognition_error_persists': not pool_matches and len(recognition_matches)==1 and native_field(recognition_matches[0],'filesequcode')==target['native_value'] and bool(text(native_field(recognition_matches[0],'show_err_msg'))),
             'local_state': ('预约仍受阻，仅本账号失败上传记录已清理' if reserved and not exact else
                             '原异常池记录已清理，尚未据此确认重传或认证' if plan['action']=='cleanup' and not exact else
+                            '已离开来源账号票池' if plan['action']=='release' and absent else
                             '仍有识别记录，结果按完整回执判断' if recognition_matches else '已观察到同票号池记录' if pool_matches else '未观察到可归账记录，不能认定成功'),
             'reservation_released': False, 'reimbursement_or_payment_confirmed': False})
     current_keys = {native_field(r, 'tk_guid' if req['grid']=='53' else 'filesequcode') for r in rows}
     missing_protected = [key for key in plan['protected_native_ids'] if key not in current_keys]
-    return {'schema': 'ustc-finance-invoice-retry-readback-v1', 'case_id': plan['case_id'], 'action': plan['action'],
+    release_fields = {}
+    if plan['action'] == 'release':
+        before = plan['release_baseline']
+        after = release_inventory(pool['rows'], recognition['rows'])
+        target_guids = {target['native_value'] for target in plan['targets']}
+        missing_protected = [
+            {'grid': grid, 'native_value': key} for grid in ('53', '113')
+            for key in sorted(before[grid].keys() | after[grid].keys())
+            if (grid != '53' or key not in target_guids) and before[grid].get(key) != after[grid].get(key)
+        ]
+        release_fields = {'foreground': receipt.get('foreground'),
+                          'release_foreground': receipt.get('release_foreground'),
+                          'confirm_timing': receipt.get('timing')}
+    return {**release_fields, 'schema': 'ustc-finance-invoice-retry-readback-v1', 'case_id': plan['case_id'], 'action': plan['action'],
         'action_evidence': verified['action_evidence'],
         **({'business_transport':'native_http','server_accepted':body(receipt).get('server_accepted'),
             'server_status':body(receipt).get('server_status'),'ocr_status':body(receipt).get('ocr_status')} if plan.get('business_transport')=='native_http' else {}),
@@ -552,7 +761,7 @@ def run_browser(source, request, output, operation_kind='read', keep_internal_ta
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['inspect', 'preview', 'reidentify', 'refresh', 'cleanup', 'confirm', 'readback', 'recover'])
+    parser.add_argument('command', choices=['inspect', 'preview', *PLAN_ACTIONS, 'confirm', 'readback', 'recover'])
     for name in ('request', 'manifest', 'pool', 'recognition', 'inspection', 'plan', 'receipt'):
         parser.add_argument('--'+name, type=Path)
     parser.add_argument('--plan-sha256')
@@ -566,7 +775,7 @@ def main():
     parser.add_argument('--execute', action='store_true')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    if args.execute and args.command not in ('refresh', 'reidentify', 'cleanup', 'confirm'):
+    if args.execute and args.command not in (*PLAN_ACTIONS, 'confirm'):
         raise ValueError('只读/预览动作不接受execute')
     if args.output.exists():
         raise ValueError('输出已存在；不覆盖或重放')
@@ -584,7 +793,10 @@ def main():
     elif args.command == 'preview':
         require('request', 'manifest', 'pool', 'recognition', 'inspection')
         names = ('request', 'manifest', 'pool', 'recognition', 'inspection')
+        started, clock = datetime.now(timezone.utc), time.monotonic()
         result = preview(*(load(getattr(args, n)) for n in names))
+        if result['action'] == 'release':
+            result['timing'] = phase_timing(started, clock, 'preview')
         result['inputs_evidence'] = {n: reference(getattr(args, n)) for n in names}
         write(args.output, result)
     else:
@@ -600,7 +812,11 @@ def main():
             for name in ('pool', 'recognition'):
                 if sha(getattr(args, name)) == plan['inputs_evidence'][name]['sha256']:
                     raise ValueError('不能把操作前原回执当作处理后独立回读')
-            result = readback(plan, load(args.pool), load(args.recognition), load(args.receipt))
+            started, clock = datetime.now(timezone.utc), time.monotonic()
+            pool, recognition, receipt = (load(path) for path in (args.pool, args.recognition, args.receipt))
+            result = readback(plan, pool, recognition, receipt)
+            if plan['action'] == 'release':
+                result['timing'] = release_timing(receipt, phase_timing(started, clock, 'readback'), pool, recognition)
             result['inputs_evidence'] = {n: reference(getattr(args, n)) for n in ('plan', 'pool', 'recognition', 'receipt')}
             write(args.output, result)
         elif args.command == 'recover':
@@ -626,9 +842,22 @@ def main():
                 result = {'ok': True, 'case_id': plan['case_id'], 'action': args.command, 'planned_only': True, 'executed': False, 'system_write': False, 'plan_digest': digest(plan)}
                 write(args.output, result)
             else:
+                started, clock = datetime.now(timezone.utc), time.monotonic()
+                release = plan['action'] == 'release'
+                if release:
+                    from operator_support import bundle
+                    require('bundle')
+                    _, paths = bundle(args.bundle)
+                    authorization = require_live_release_authorization(plan, paths['case'])
+                    foreground_before = foreground_sample()
                 # A frozen plan/action is single-use even if a caller changes request_id or output.
                 intent_key = digest({'case_id': plan['case_id'], 'plan_digest': digest(plan), 'action': args.command})
                 intent_path = ROOT/'.local/invoice_retry_intents'/plan['case_id']/(intent_key+'.json')
+                if release:
+                    if args.command == 'confirm':
+                        intent_key = digest({'case_id': plan['case_id'], 'action': 'release-confirm',
+                                             'authorization': authorization})
+                    intent_path = paths['state'].parent/'pool_release_intents'/(intent_key+'.json')
                 if intent_path.exists():
                     raise ValueError('该计划动作已有持久意图；只读恢复或独立回读，不重发')
                 intent = {'case_id': plan['case_id'], 'action': args.command, 'request_id': args.request_id, 'plan': reference(args.plan), 'plan_digest': digest(plan), 'created_at': datetime.now(timezone.utc).isoformat(), 'output': str(args.output.resolve())}
@@ -639,13 +868,42 @@ def main():
                     _, paths=bundle(args.bundle)
                     if args.command=='confirm':
                         from reimburse import begin_write
-                        from finance_native_retry import SCHEMA,REIDENTIFY_SCHEMA
-                        pending_schema=REIDENTIFY_SCHEMA if plan['action']=='reidentify' else SCHEMA
+                        from finance_native_retry import pending_schema
+                        schema = pending_schema(plan['action'])
                         begin_write(paths,read_json(paths['form']),'invoice:http-'+plan['action'],args.output.parent,
-                            {'schema':pending_schema,'plan':str(args.plan.resolve()),'plan_sha256':sha(args.plan)})
+                            {'schema':schema,'plan':str(args.plan.resolve()),'plan_sha256':sha(args.plan)})
                     elif (paths['state'].parent/'pending_write.json').exists():raise ValueError('已有未核写入，先恢复原任务')
                 write(intent_path, intent)
-                result = run_browser(source, plan['request'], args.output.parent/'native.json', 'browser-local' if args.command == 'refresh' else 'write')
+                result = run_browser(source, plan['request'], args.output.parent/'native.json',
+                                     'browser-local' if args.command == 'refresh' or release and args.command == 'release' else 'write')
+                if release:
+                    foreground_after, foreground_error = None, None
+                    try:
+                        foreground_after = foreground_sample()
+                    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
+                        foreground_error = str(error)
+                    unchanged = None if foreground_after is None else foreground_before == foreground_after
+                    result['foreground'] = {'before': foreground_before, 'after': foreground_after,
+                                            'unchanged': unchanged, 'requested_focus': False,
+                                            'status': {True: '静默达标', False: '静默未达标', None: '静默未核实'}[unchanged]}
+                    if foreground_error:
+                        result['foreground']['error'] = foreground_error
+                    timing = phase_timing(started, clock, args.command)
+                    stage = {k: None for k in ('inspect', 'preview', 'release', 'confirm', 'readback')}
+                    baseline = [load(plan['inputs_evidence'][key]['path']) for key in ('pool', 'recognition', 'inspection')]
+                    if args.command == 'confirm':
+                        armed = load(args.receipt).get('timing') or {}
+                        stage['release'] = armed.get('stages_seconds', {}).get('release')
+                        baseline.append(load(args.inspection))
+                        result['release_foreground'] = load(args.receipt).get('foreground')
+                    durations = [elapsed_receipt(item) for item in baseline]
+                    if None not in durations:
+                        stage['inspect'] = round(sum(durations), 3)
+                    stage['preview'] = (plan.get('timing') or {}).get('total_seconds')
+                    stage[args.command] = timing['total_seconds']
+                    starts = [item.get('created_at_utc') for item in baseline]
+                    timing.update(stages_seconds=stage, sequence_started_at_utc=min(starts) if all(starts) else None)
+                    result['timing'] = timing
                 write(args.output, result)
     try:
         success = body(result).get('ok') is True

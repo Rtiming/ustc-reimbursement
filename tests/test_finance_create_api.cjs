@@ -1,9 +1,9 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const {webcrypto,createHash}=require('node:crypto');
-const source=['finance_http.js','finance_native_protocol.js','finance_native_form.js','finance_create_api.js'].map(n=>fs.readFileSync(path.join(__dirname,'../tools',n),'utf8')).join('\n');
+const source=['finance_page_contract.js','finance_http.js','finance_native_protocol.js','finance_native_form.js','finance_create_api.js'].map(n=>fs.readFileSync(path.join(__dirname,'../tools',n),'utf8')).join('\n');
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
-async function fixture(mode='ok'){
+async function fixture(mode='ok',bound=false){
   const row={'t.tk_guid':'a'.repeat(32),'t.tk_code_abst':'普/99000000000000001234','t.tk_total_amt':'1.00','t.tk_mod_flag':'NORMAL','t.auth_rst_desc':'正常(已认证)','t.serial_no':'','t.PC_Has_chosen':'N','t.tk_type':'DZ'};
   const defaultRow={REQ_SNO:'TEST001',BX_TYPE:mode.startsWith('domestic')?'2':'1',TKS_GUID:''};
   const fields=['ym.req_sno','ym.bx_type','ytp.tks_guid','ytp.tks_remark'].map(fieldname=>({fieldname,initdata:'',nullable:true,readonly:true}));
@@ -21,10 +21,11 @@ async function fixture(mode='ok'){
     else if(o.url==='common_getCustomFormFileContent.action')this.fn(mode==='template'?template+'drift':template);
     else if(o.url==='common_bindSQLDataBackend.action'){assert(o.data.cvstr.includes('#61-bxxginfo_serialno#::'));this.fn(JSON.stringify([defaultRow]));}
     else{
-      buttonCalls++;const data=JSON.parse(o.data.userContext);
+      buttonCalls++;const data=JSON.parse(o.data.userContext||o.data.userData),cmd=o.data.cmd||JSON.stringify('`'+o.data.procName);
       assert.equal(data['0-G0SERIALNO'],'');assert.equal(data['WF_YBX$53-MULTIROWS'],row['t.tk_guid']);
-      if(o.data.cmd.includes('"`$'+'1'.repeat(32)))this.fn('pass');
-      else if(o.data.cmd.includes('"`$'+'2'.repeat(32))){
+      if(cmd.includes('"`$'+'1'.repeat(32)))this.fn(mode==='empty_init'?'':'pass');
+      else if(cmd.includes('"`$'+'2'.repeat(32))&&bound&&!cmd.includes('proc0'))this.fn(mode==='judge'?'judge:学校要求确认':'pass');
+      else if(cmd.includes('"`$'+'2'.repeat(32))||cmd.includes('"`$'+'3'.repeat(32))){
         if(mode==='judge')this.fn('judge:学校要求确认');
         else if(mode==='missing')this.fn('pass');
         else this.fn('passlocal(61-BXSX_COUNT:'+(mode==='branch'?'1':'0')+';61-BXCG_COUNT:0;61-BXYYF_MZ_COUNT:0;61-BXYYF_ZY_COUNT:0)');
@@ -37,7 +38,7 @@ async function fixture(mode='ok'){
   const ctx=vm.createContext({window:{jQuery:$,ybx_jbxx_next_before:callback},performance,Date,TextEncoder,crypto:webcrypto,Uint8Array,
     location:{origin:'https://cwzh.ustc.edu.cn',pathname:'/YBX/main.jsp'}});
   vm.runInContext(source+`;async function reimbursementBusinessApi(){return{ok:true,complete:${mode!=='incomplete_pool'},rows:[${JSON.stringify(row)}]};};this.prepare=reimbursementCreatePrepare;this.execute=reimbursementCreateExecute;`,ctx);
-  const c={case_id:'fixture',expected_userid:'TEST001',expected_amount:'1.00',creation_eligible:true,create_contract:contract,selected:[{guid:row['t.tk_guid'],amount:'1.00',native_row:row}],pool_contracts:[],execute:true,pending_registered:true,token:'original'};
+  const c={case_id:'fixture',bound_procedures:bound,expected_userid:'TEST001',expected_amount:'1.00',creation_eligible:true,create_contract:contract,selected:[{guid:row['t.tk_guid'],amount:'1.00',native_row:row}],pool_contracts:[],execute:true,pending_registered:true,token:'original'};
   if(mode.startsWith('domestic'))c.bill_type='2';
   return {ctx,c,prepare:()=>ctx.prepare(c),execute:()=>ctx.execute(c),finalCalls:()=>finalCalls,buttonCalls:()=>buttonCalls,unchanged:()=>assert.equal(JSON.stringify(userData),before)};
 }
@@ -46,6 +47,9 @@ async function fixture(mode='ok'){
   await assert.rejects(f.execute(),/ORIGINAL_INTENT/);assert.equal(f.finalCalls(),1);
   f=await fixture('domestic');f.c.prepared=await f.prepare();assert.equal(f.c.prepared.original['ym.bx_type'],'2');assert.equal((await f.execute()).ok,true);f.unchanged();
   f=await fixture('domestic_preview');f.c.prepared=await f.prepare();assert.equal((await f.execute()).ok,true);assert.equal(f.finalCalls(),1);f.unchanged();
+  f=await fixture('domestic_preview',true);f.c.prepared=await f.prepare();assert.equal((await f.execute()).ok,true);assert.equal(f.finalCalls(),1);f.unchanged();
+  f=await fixture('empty_init',true);f.c.prepared=await f.prepare();assert.equal((await f.execute()).ok,true);assert.equal(f.finalCalls(),1);f.unchanged();
+  for(const mode of ['branch','judge','missing']){f=await fixture(mode,true);f.c.prepared=await f.prepare();const r=await f.execute();assert.equal(r.ok,false);assert.equal(r.create_dispatched,false);assert.equal(f.finalCalls(),0);f.unchanged();}
   for(const mode of ['branch','judge','missing']){f=await fixture(mode);f.c.prepared=await f.prepare();const r=await f.execute();assert.equal(r.ok,false);assert.equal(r.create_dispatched,false);assert.equal(f.finalCalls(),0);f.unchanged();}
   for(const mode of ['unknown','serial','identity_response','wrong_type']){f=await fixture(mode);f.c.prepared=await f.prepare();const r=await f.execute();assert.equal(r.ok,false);assert.equal(r.state,'create_result_unknown');assert.equal(f.finalCalls(),1);await assert.rejects(f.execute(),/ORIGINAL_INTENT/);assert.equal(f.finalCalls(),1);}
   f=await fixture('template');await assert.rejects(f.prepare(),/TEMPLATE_CHANGED/);assert.equal(f.buttonCalls(),0);

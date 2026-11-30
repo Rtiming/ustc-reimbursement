@@ -112,15 +112,43 @@ def next_context(proof,c):
     if(original.get('schema')!=SCHEMA or original.get('action')!='next'or saved.get('phase')!='script_completed'or saved.get('tab_id')!=c['tab_id']or (b.get('ok')is not True and not recovered) or b.get('operation')!='next'or b.get('action')!='workflow-save'or any(b.get(k)!=c[k]for k in ['case_id','serial','expected_userid'])or sha(saved['script'])!=saved.get('source_sha256')or Path(saved['script']).read_text()!=script(original,'reimbursementWorkflowSave',{'pending_registered':True,'expected_plan':p})or (not recovered and (not isinstance(b.get('next_context'),dict)or not isinstance(b.get('messages'),dict)))):raise ValueError('原下一步回执不完整或源码漂移，只恢复原marker')
     return recovered or (b['next_context'],b['messages'])
 
+def validate_workflow_plan(plan, form, action, targets=None):
+    from submission_plan import validate_action_plan
+    if targets is not None:
+        from finance_options import needs_owner, option_value
+        if action in WRITES and needs_owner(targets):
+            raise ValueError('需要owner确认并补材料')
+        if option_value(targets, 'contract_exists') is False:
+            form = {**form, 'contract': {**form.get('contract', {}), 'exists': False}}
+        if action in WRITES:
+            plan = {**plan, 'delegate_finance_print': option_value(targets, 'delegate_finance_print')}
+    validate_action_plan(plan, form, action)
+
+
+def workflow_options_match(original, effective=None):
+    from finance_options import option_value
+    expected_print = 'Y' if option_value(effective or {}, 'delegate_finance_print', False) else 'N'
+    expected_contract = 'Y' if option_value(effective or {}, 'contract_exists', False) else 'N'
+    return original.get('print') == expected_print and all(
+        not row.get('contract') or row.get('selected') == expected_contract
+        for row in original.get('proofs', [])
+    )
+
+
 def command(service,request,folder):
-    from submission import validate_plan
     from finance_http import source
-    p=request['parameters'];bundle,paths=service.resolve(request['case_id']);form=read(paths['form']);case=read(paths['case']);plan=p['plan'];validate_plan(plan,form);action=p['action']
+    from finance_options import resolve_options
+    p=request['parameters'];bundle,paths=service.resolve(request['case_id']);form=read(paths['form']);case=read(paths['case']);plan=p['plan'];action=p['action']
+    options=None
+    if form.get('system_mode','daily')=='daily' and action not in {'workflow-recover','workflow-readback'}:
+        options=resolve_options(form)
+    if action not in {'workflow-recover','workflow-readback'}:
+        validate_workflow_plan(plan,form,action,options)
     if action not in WRITES|{'workflow-inspect','applicant-prepare','workflow-readback','workflow-recover'}or request['execute']!=(action in WRITES)or set(p)-{'action','plan','tab_id','job_id','artifact_id'}:raise ValueError('流程动作及execute不符；最终本人同意/SMS不由本接口执行')
     if action in WRITES:
         from operator_support import unresolved_business_corrections
         if unresolved_business_corrections(case):raise ValueError('本案分单或业务范围仍待纠正，不能把保存回读当作可提交流程')
-    who=plan.get('expected_userid')or form.get('expected_userid');tab=p.get('tab_id')
+    who=request.get('account_userid')or plan.get('expected_userid')or form.get('expected_userid');tab=p.get('tab_id')
     if not re.fullmatch(r'[A-Za-z0-9]{2,40}',str(who))or not re.fullmatch(r'\d+',str(tab))or form.get('expected_userid')not in {None,'',who}:raise ValueError('须本案本人及标签')
     if action=='workflow-recover':
         old=service.job_folder(request['case_id'],p.get('job_id'));c=read(old/'native-workflow-input.json')
@@ -129,6 +157,8 @@ def command(service,request,folder):
     c={'schema':SCHEMA,'case_id':request['case_id'],'serial':form['serial'],'expected_amount':form['amount'],'expected_userid':who,'tab_id':tab,'action':action,'plan':plan,'execute':request['execute'],'request_id':request['request_id'],'bundle':str(bundle),
        'case':ref(paths['case']),'form':ref(paths['form']),'invoices':ref(paths['invoices']),'system_mode':form.get('system_mode','daily'),'funding':form['funding'],
        'workflow_contract':read(ROOT/'data/finance_workflow_contract.json'),'submission_contract':read(ROOT/'data/finance_submission_contract.json')}
+    if options is not None:
+        c['effective_options']=options
     domains=read(ROOT/'data/finance_business_contracts.json')['domains'];c.update(basic_contracts=domains['basic'],used_contracts=domains['used_invoices'],payment_contracts=domains['payments'],budget_contracts=domains['categories'],pre_review_contracts=domains['pre_review'])
     from finance_native_stage import stage_values,stage_contract
     c.update({**stage_values(form,'payments'),**stage_values(form,'expenses')});c.update(payments_contract=stage_contract('payments'),expenses_contract=stage_contract('expenses'),pre_review=form.get('pre_review',[]),pre_review_contract=stage_contract('pre-review'))
@@ -164,7 +194,14 @@ def command(service,request,folder):
     elif action=='workflow-readback':
         receipt,_,_=service._typed_case_artifact(request['case_id'],p.get('job_id'),p.get('artifact_id'),'submission',sorted(WRITES));old=service.job_folder(request['case_id'],p['job_id']);original=read(old/'native-workflow-input.json')
         if any(original.get(k)!=c.get(k)for k in ['case_id','serial','expected_userid','tab_id','case','form','invoices','plan']):raise ValueError('原流程回读身份或计划变化')
+        validate_workflow_plan(plan,form,action,original.get('effective_options'))
+        if 'effective_options' in original:
+            c['effective_options']=original['effective_options']
         c['readback_proof']={'input':ref(old/'native-workflow-input.json'),'prepare':ref(old/'native-workflow-prepare.json'),'receipt':ref(receipt)}
+        for key in ('workflow_contract','submission_contract','basic_contracts','used_contracts','payment_contracts',
+                    'budget_contracts','pre_review_contracts','remuneration_contract'):
+            if key in original:
+                c[key]=original[key]
         if original['action']=='next' and (captured_next_context(read(receipt),original) or captured_validation_context(read(receipt),original) or not (rejected_before_dispatch(read(receipt)) or completed_next_parse_failure(read(receipt),original))):
             updates,messages=next_context(c['readback_proof'],c);c.update(next_context=updates,next_messages=messages,next_verified=True)
         elif department_context(read(receipt),original):
@@ -179,13 +216,12 @@ def command(service,request,folder):
     c['adapter']=ref(adapter);path=folder/'native-workflow-input.json';frozen(path,c)
     return[service.python,str(ROOT/'tools/finance_native_workflow.py'),'--input',str(path),'--output',str(folder/'output.json')]
 
-def validate(c):
-    from submission import validate_plan
-    case=checked(c['case']);form=checked(c['form']);checked(c['invoices']);checked_text(c['adapter']);validate_plan(c['plan'],form)
+def validate(c,*,frozen_task=False):
+    case=checked(c['case']);form=checked(c['form']);checked(c['invoices']);checked_text(c['adapter']);validate_workflow_plan(c['plan'],form,c['action'],c.get('effective_options'))
     if c['action']in WRITES:
         from operator_support import unresolved_business_corrections
         if unresolved_business_corrections(case):raise ValueError('本案分单或业务范围仍待纠正，不发起流程')
-    if c.get('schema')!=SCHEMA or c['workflow_contract']!=read(ROOT/'data/finance_workflow_contract.json'):raise ValueError('流程固定合同漂移')
+    if c.get('schema')!=SCHEMA or not frozen_task and c['workflow_contract']!=read(ROOT/'data/finance_workflow_contract.json'):raise ValueError('流程固定合同漂移')
     if c.get('next_proof'):
         updates,messages=next_context(c['next_proof'],c)
         if updates!=c['next_context']or messages!=c['next_messages']or c.get('next_verified')is not True:raise ValueError('原下一步上下文变化')
@@ -196,7 +232,7 @@ def validate(c):
 def run(input_path,output,recover=False):
     from operator_support import bundle
     from reimburse import begin_write
-    c=read(input_path);validate(c);_,paths=bundle(c['bundle']);output=Path(output)
+    c=read(input_path);validate(c,frozen_task=recover or c['action']=='workflow-readback');_,paths=bundle(c['bundle']);output=Path(output)
     if recover:
         from edge_runtime import read_marker,browser_lock
         from finance_backend import assert_original_transport
@@ -204,7 +240,8 @@ def run(input_path,output,recover=False):
         pending=read(paths['state'].parent/'pending_write.json');v=pending.get('verification',{})
         if v.get('schema')!=SCHEMA or v.get('input')!=ref(input_path):raise ValueError('只恢复原流程意图')
         p=prepare(c,checked(v['prepare']));old=read(v['save_receipt'])
-        if sha(old['script'])!=old.get('source_sha256')or Path(old['script']).read_text()!=script(c,'reimbursementWorkflowSave',{'pending_registered':True,'expected_plan':p}):raise ValueError('原流程源码漂移')
+        from finance_frozen_recovery import original_script
+        original_script(old,script(c,'reimbursementWorkflowSave',{'pending_registered':True,'expected_plan':p}),error='原流程源码漂移')
         if old.get('phase')=='script_completed':saved=old
         else:
             if old.get('phase')in {'not_dispatched','intent_prepared'}or not re.fullmatch(r'reimbursement-result-[a-f0-9]{32}',str(old.get('result_marker',''))):raise ValueError('原流程未派发或缺marker')
@@ -220,12 +257,13 @@ def run(input_path,output,recover=False):
     target=output.parent/'native-workflow-prepare.json';p=prepare(c,browser(c,'reimbursementWorkflowInspect',target));validate(c)
     if p['original']['bill']['t.status']!='-99'or p['native_error_present']:raise ValueError('原单不是无错误草稿，先处理材料及当前流程状态')
     if p.get('required_changes'):raise ValueError('原单仍有未保存业务输入，先完成对应保存和独立回读')
-    if p['original']['options'].get('print')!=('Y'if c['plan']['delegate_finance_print'] else'N') or any(row.get('contract') and row.get('selected')!='N' for row in p['original']['options'].get('proofs',[])):raise ValueError('先保存本案无合同及已确认打印选项并独立回读，再进入下一步')
+    if not workflow_options_match(p['original']['options'], c.get('effective_options')):
+        raise ValueError('先保存本案有效的合同及打印选项并独立回读，再进入下一步')
     begin_write(paths,read(paths['form']),'submission:http-'+c['action'],output.parent,{'schema':SCHEMA,'input':ref(input_path),'prepare':ref(target),'save_receipt':str(output)})
     saved=browser(c,'reimbursementWorkflowSave',output,{'pending_registered':True,'expected_plan':p});return 0 if saved.get('result',{}).get('ok')is True else 2
 
 def verify_ack(previous,envelope,outcome):
-    v=previous['verification'];c=checked(v['input']);validate(c);p=prepare(c,checked(v['prepare']));saved=read(v['save_receipt']);receipt=envelope.get('original_save_recovery')or ref(v['save_receipt'])
+    v=previous['verification'];c=checked(v['input']);validate(c,frozen_task=True);p=prepare(c,checked(v['prepare']));saved=read(v['save_receipt']);receipt=envelope.get('original_save_recovery')or ref(v['save_receipt'])
     if envelope.get('original_save_recovery'):
         recovered=checked(receipt);binding=recovered.get('original_marker_recovery',{})
         if saved.get('phase')!='script_completed'and(binding.get('path')!=str(Path(v['save_receipt']).resolve())or binding.get('sha256')!=sha(v['save_receipt'])or binding.get('script_reexecuted')is not False):raise ValueError('流程恢复未引用原marker')

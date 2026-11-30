@@ -32,6 +32,28 @@ class CategoriesRecoveryTests(unittest.TestCase):
     def test_completed_initialization_and_exact_original_allow_not_applied(self):
         self.assertTrue(verify_categories_ack(self.c,self.plan,self.saved,self.read,'not_applied')['original_unchanged'])
 
+    def test_completed_selection_without_final_save_requires_exact_unchanged_readback(self):
+        source=self.source+"\nthrow Error('CATEGORIES_API_SELECTION_NOT_READ_BACK');\n      phase='save';await execute("
+        (self.root/'native-stage-adapter.js').write_text(source)
+        for entry in [self.saved,self.read]:
+            p=Path(entry['script']);p.write_text(p.read_text().replace(self.source,source));entry['source_sha256']=digest(p)
+        self.saved['result'].update(error='CATEGORIES_API_SELECTION_NOT_READ_BACK',failed_phase='select',native_response=None,
+            native_responses=[{'phase':phase,'status':'pass'}for phase in ['initialize','select']],
+            requests=[{'endpoint':e,'status':'received'}for e in ['loadDefinition.action','commonUpdate_responseButtonEvent.action','commonQuery_doQuery.action','commonUpdate_responseButtonEvent.action','commonQuery_doQuery.action']])
+        proof=verify_categories_ack(self.c,self.plan,self.saved,self.read,'not_applied')
+        self.assertTrue(proof['completed_selection_no_persistent_change'])
+        self.assertFalse(proof['completed_initialization_response_unparsed'])
+        for change in ['inflight','final_save','failed_phase','unknown_response','changed_category','changed_payment','partial_group']:
+            saved=copy.deepcopy(self.saved);read=copy.deepcopy(self.read)
+            if change=='inflight':saved['result']['requests'][-1]['status']='dispatched'
+            if change=='final_save':saved['result']['requests'].append({'endpoint':'commonUpdate_responseButtonEvent.action','status':'received'})
+            if change=='failed_phase':saved['result']['failed_phase']='save'
+            if change=='unknown_response':saved['result']['native_responses'][1]['status']='judge'
+            if change=='changed_category':read['result']['original']['categories'][0]['subject']='3029901'
+            if change=='changed_payment':read['result']['original']['bill']['banksname']='changed'
+            if change=='partial_group':saved['result']['completed']=[{'group_key':'纸制品!P!1','subject':'3029901'}]
+            with self.subTest(change=change),self.assertRaises(ValueError):verify_categories_ack(self.c,self.plan,saved,read,'not_applied')
+
     def test_selected_response_can_be_acknowledged_only_with_all_persistent_fields(self):
         source=self.source+"\nphase='select';await execute("
         (self.root/'native-stage-adapter.js').write_text(source)
@@ -60,5 +82,31 @@ class CategoriesRecoveryTests(unittest.TestCase):
             with self.subTest(change=change),self.assertRaises(ValueError):verify_categories_ack(self.c,self.plan,value,self.read,'not_applied')
         with self.assertRaises(ValueError):verify_categories_ack(self.c,self.plan,self.saved,{**self.read,'tab_id':'12'},'not_applied')
         with self.assertRaises(ValueError):verify_categories_ack(self.c,self.plan,self.saved,self.read,'saved')
+
+    def test_target_missing_after_completed_prefix_requires_exact_partial_readback(self):
+        first=self.plan['original']['categories'][0]
+        second={**first,'group':'其他发票','group_key':'其他发票!P!2','parameters':'其他发票!P!2&30201&F1&B1'}
+        self.plan['original']['categories'].append(second)
+        self.plan['changes'][second['group_key']]={'subject':'3029901','subject_name':'学生活动费'}
+        self.c['expense_categories'].append({'group':'其他发票','subject':'3029901','subject_name':'学生活动费'})
+        source=self.source+"\nif(target.length!==1)throw Error('CATEGORIES_API_TARGET_NOT_UNIQUE');\nphase='select';await execute("
+        (self.root/'native-stage-adapter.js').write_text(source)
+        expected={k:self.plan[k]for k in ['original','changes','definition_sha256']}
+        p=Path(self.saved['script']);p.write_text('(async()=>{\n'+source+'\nreturn await reimbursementCategoriesSave('+json.dumps({**self.c,'expected_plan':expected},ensure_ascii=False)+');\n})()');self.saved['source_sha256']=digest(p)
+        p=Path(self.read['script']);p.write_text('(async()=>{\n'+source+'\nreturn await reimbursementCategoriesPrepare('+json.dumps(self.c,ensure_ascii=False)+');\n})()');self.read['source_sha256']=digest(p)
+        self.saved['result'].update(error='CATEGORIES_API_TARGET_NOT_UNIQUE',failed_phase='initialize',native_response=None,
+            completed=[{'group_key':first['group_key'],'subject':'3029901'}],native_responses=[{'phase':phase,'status':'pass'}for phase in ['initialize','select','save','initialize']],
+            requests=[{'status':'received'}for _ in range(8)])
+        self.read['result']=copy.deepcopy(self.plan)
+        changed=self.read['result']['original']['categories'][0];changed.update(subject='3029901',subject_name='学生活动费',parameters='纸制品!P!1&3029901&F1&B1')
+        proof=verify_categories_ack(self.c,self.plan,self.saved,self.read,'needs_correction')
+        self.assertTrue(proof['partial_saved']);self.assertEqual(proof['remaining_groups'],1)
+        for change in ['unplanned_second','unknown_response','missing_success','wrong_prefix']:
+            r=copy.deepcopy(self.read);s=copy.deepcopy(self.saved)
+            if change=='unplanned_second':r['result']['original']['categories'][1]['subject']='3029901'
+            if change=='unknown_response':s['result']['requests'][0]['status']='dispatched'
+            if change=='missing_success':s['result']['native_responses'][2]['status']='judge'
+            if change=='wrong_prefix':s['result']['completed'][0]['group_key']=second['group_key']
+            with self.subTest(change=change),self.assertRaises(ValueError):verify_categories_ack(self.c,self.plan,s,r,'needs_correction')
 
 if __name__=='__main__':unittest.main()

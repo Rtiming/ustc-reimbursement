@@ -4,11 +4,61 @@ import argparse
 import json
 from collections import defaultdict
 from decimal import Decimal
+from functools import lru_cache
 from payment_evidence import amount, payment_requirement
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 READY = {'verified', 'native_verified', 'uploaded_verified', 'physical_ready', 'linked_original'}
+
+
+@lru_cache(maxsize=1)
+def default_rules():
+    return json.loads((ROOT / 'data/material_rules.json').read_text(encoding='utf-8'))
+
+
+AI_PROFILES = {'ai_service', 'ai_overseas_receipt', 'ordinary_goods'}
+CLOSED_STAGES = {'submitted', 'paid', 'partial_paid', 'delivered', 'historical'}
+
+
+def material_phase(progress, finance_stage='', received=''):
+    if finance_stage:
+        return finance_stage
+    import re
+    progress = progress or ''
+    if '挂单' in progress:
+        return 'supplement'
+    if received or any(word in progress for word in ('已到账', '已归集', '已关联')):
+        return 'paid'
+    if re.search(r'已提交|已送交', progress) and '未提交' not in progress:
+        return 'submitted'
+    if '已交老师' in progress:
+        return 'delivered'
+    return 'preparation'
+
+
+def ai_kind_of(context, profiles):
+    if 'ordinary_goods' in profiles and 'ai_service' not in profiles:
+        return 'GOODS'
+    if context.get('ai_kind'):
+        return context['ai_kind']
+    for flag, kind in [('ai_monthly', 'RP'), ('ai_relay', 'RA'), ('ai_subscription', 'SUB'), ('ai_prepaid', 'DS')]:
+        if context.get(flag):
+            return kind
+    return ''
+
+
+def applicable_ai_rules(rules, profiles, kind, roles):
+    for rule in rules['rules']:
+        if not rule.get('ledger_codes') or profiles.intersection(rule.get('exclude_profiles', [])):
+            continue
+        if '*' not in rule['profiles'] and not profiles.intersection(rule['profiles']):
+            continue
+        if kind and rule.get('ai_kinds') and kind not in rule['ai_kinds']:
+            continue
+        if roles.intersection(rule.get('unless_roles', [])):
+            continue
+        yield rule
 
 
 def audit(case, rules):
@@ -20,14 +70,39 @@ def audit(case, rules):
         raise ValueError('先指定material_context.profiles，不能用同一材料要求套所有业务')
     materials = case.get('materials', [])
     checks = []
+    ai_profiles = profiles & AI_PROFILES
+    kind = ai_kind_of(context, ai_profiles)
+    verified_roles = {m.get('role') for m in materials if m.get('status') in READY}
+    if context.get('consumption_invoice') is True and 'invoice' in verified_roles:
+        verified_roles.add('consumption_invoice')
+    active = {r['id'] for r in applicable_ai_rules(rules, ai_profiles, kind, verified_roles)} if ai_profiles else set()
+    stage = material_phase(context.get('progress'), context.get('finance_stage', ''))
     for rule in rules['rules']:
+        if ai_profiles:
+            if context.get('awaiting_invoice') is True and 'ai_overseas_receipt' not in ai_profiles and (rule.get('ledger_codes') or profiles <= AI_PROFILES):
+                continue
+            if stage in CLOSED_STAGES and (rule.get('ledger_codes') or profiles <= AI_PROFILES):
+                continue
+            if rule.get('ledger_codes') and rule['id'] not in active:
+                continue
+            if profiles <= AI_PROFILES and rule.get('when_all') and not any(k in context for k in rule['when_all']):
+                continue
+        if profiles.intersection(rule.get('exclude_profiles', [])):
+            continue
         if '*' not in rule['profiles'] and not profiles.intersection(rule['profiles']):
             continue
         conditions = rule.get('when_all', {})
         if any(k in context and context[k] != v for k, v in conditions.items()):
             continue
         unknown = [k for k in conditions if k not in context]
-        matches = [m for m in materials if m.get('role') == rule['role']]
+        roles = {rule['role'], *rule.get('alternative_roles', ())}
+        matches = [m for m in materials if m.get('role') in roles]
+        if ai_profiles and rule.get('ai_kinds') and not kind:
+            unknown.append('ai_kind')
+        if rule.get('alternative_roles'):
+            verified = [m for m in matches if m.get('status') in READY and
+                        (m.get('status') != 'linked_original' or m.get('original_claim_number'))]
+            matches = verified or matches
         issue = None
         if unknown:
             issue = 'condition_unknown'

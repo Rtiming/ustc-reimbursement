@@ -57,7 +57,10 @@ async function reimbursementRemunerationBuild(c){
   const form=def.funcs.find(f=>String(f.funcno)==='277'),person=personDef.funcs.find(f=>String(f.funcno)==='282');
   let bill=null;
   if(c.serial){const owned=await reimbursementBusinessApi({...c,action:'bills-list',serials:[c.serial]});if(!owned.complete||owned.rows.length!==1||owned.rows[0]['t.bx_type']!=='8'||ReimbursementHttpValues.moneyCents(owned.rows[0]['t.total_amt'])!==ReimbursementHttpValues.moneyCents(c.activity.claim_amount))throw Error('REMUNERATION_API_OWNED_BILL_REQUIRED');bill=owned.rows[0];requests.push(...owned.requests);}
-  const{data:context,set,get}=http.contextCopy();set('61-serialno',c.serial||'');set('61-cj_baseinfo','');
+  const{data:context,set,get}=http.contextCopy();const pageCurrentBill=String(get('0-g0Serialno')||'').trim();set('61-serialno',c.serial||'');set('61-cj_baseinfo','');
+  // 建单后学校把新单号存入会话级0-g0Serialno；上下文未带该键时，服务器沿用会话值，
+  // 新单的“添加”就会写进上一张薪酬草稿。显式带上本案单号（新单为空）。
+  if(c.execute===true)set('0-g0Serialno',c.serial||'');
   // 表单和人员行必须从同一原生单号完整查询，拒绝继承另一个页面的277/282字段。
   for(const key of Object.keys(context))if(/^WF_YBX\$(277|282|280)-/.test(key))delete context[key];
   const[sql,refs]=form.bindSql.split('|'),cvstr=refs.split(',').map(ref=>ref+'::'+get(ref.slice(1,-1))).join('$$');
@@ -69,9 +72,11 @@ async function reimbursementRemunerationBuild(c){
   const rows=await reimbursementRemunerationRows(c,http,context);
   const approved=c.activity.approved_people,seen=new Set();
   for(const row of rows){
-    const id=row['t.unino'];if(seen.has(id)||!approved[id]||row['t.name']!==approved[id].name||ReimbursementHttpValues.moneyCents(row['t.AMT'])!==ReimbursementHttpValues.moneyCents(approved[id].amount)||row['t.serial_no']!==(c.serial||'')||row['t.tips'].trim())throw Error('REMUNERATION_API_FOREIGN_OR_INVALID_PERSON');seen.add(id);
+    const id=row['t.unino'],amountOk=ReimbursementHttpValues.moneyCents(row['t.AMT'])===ReimbursementHttpValues.moneyCents(approved[id]?.amount??'0');
+    // 修复模式只容许同一核定人员金额偏离核定额，其余人员仍须逐项一致。
+    if(seen.has(id)||!approved[id]||row['t.name']!==approved[id].name||!amountOk&&!(c.serial&&c.repair_student_id===id)||row['t.serial_no']!==(c.serial||'')||row['t.tips'].trim())throw Error('REMUNERATION_API_FOREIGN_OR_INVALID_PERSON');seen.add(id);
   }
-  return{http,def,personDef,form,person,context,set,get,rows,original,defaulted,bill,requests};
+  return{http,def,personDef,form,person,context,set,get,rows,original,defaulted,bill,requests,pageCurrentBill};
 }
 
 async function reimbursementRemunerationRows(c,http,context){
@@ -142,15 +147,25 @@ async function reimbursementRemunerationPersonSetup(c,b){
   const procs=b.personDef.wins.find(w=>String(w.winno)==='199').beforeLoadProcs;
   const cmd=ReimbursementNativeProtocol.command('',procs,context,{...b.form.typeMap,...b.person.typeMap});
   const raw=await http.post('commonUpdate_responseButtonEvent.action',{cmd,projid:'WF_YBX',userContext:JSON.stringify(context),async:false},'text');
+  b.person_setup_response=typeof raw==='string'?raw.slice(0,4000):null;
   reimbursementRemunerationApplyFieldEvent(raw,context,true);
   // These native setup procedures return local form rules only; no add/save button is dispatched.
   return reimbursementRemunerationPersonRules(b.person,get);
 }
 
 async function reimbursementRemunerationInspect(c){
-  const b=await reimbursementRemunerationBuild(c),report={ok:true,complete:true,action:'remuneration-inspect',case_id:c.case_id,serial:c.serial||'',expected_userid:c.expected_userid,business_transport:'native_http',system_write:false,save_dispatched:false,original:b.original,native_empty_defaults:b.defaulted,rows:b.rows,bill:b.bill,definition_sha256:c.remuneration_contract.definition_sha256,requests:b.requests};
+  const b=await reimbursementRemunerationBuild(c),report={page_current_bill:b.pageCurrentBill||'',ok:true,complete:true,action:'remuneration-inspect',case_id:c.case_id,serial:c.serial||'',expected_userid:c.expected_userid,business_transport:'native_http',system_write:false,save_dispatched:false,original:b.original,native_empty_defaults:b.defaulted,rows:b.rows,bill:b.bill,definition_sha256:c.remuneration_contract.definition_sha256,requests:b.requests};
+  // 只读报告薪酬窗口原生加载过程，供新单开批核对；不执行。
+  report.window_load_procs=(b.def.wins.find(w=>String(w.winno)==='198')?.beforeLoadProcs||[]).map(String);
+  // 只读：当前页上下文的开批标志及设置它的原生函数片段，供新单开批核对。
+  report.native_procs={base_bindsql:b.form.bindSql,person_before_load:(b.personDef.wins.find(w=>String(w.winno)==='199')?.beforeLoadProcs||[]).map(String),
+    person_buttons:(b.personDef.wins.find(w=>String(w.winno)==='199')?.func_btns||[]).map(x=>({caption:x.caption,btnguid:x.btnguid,check_func:String(x.check_func||''),procs:(x.procs||[]).map(String)})),
+    window_buttons:(b.def.wins.find(w=>String(w.winno)==='198')?.func_btns||[]).map(x=>({caption:x.caption,btnguid:x.btnguid,check_func:String(x.check_func||''),procs:(x.procs||[]).map(String)})),
+    person_bindsql:b.person.bindSql||''};
+  report.cjinfo_del_flag=b.get('0-cjinfo_del_flag')??null;report.page_salary_init_source=null;report.page_logout_sources=Object.keys(window).filter(k=>{try{const t=typeof window[k]==='function'&&String(window[k]);return t&&/logout|loginout|退出系统|注销/i.test(t)&&t.length<8000;}catch(e){return false;}}).slice(0,6).map(k=>({name:k,source:String(window[k]).slice(0,1500)}));report.context_cj_keys=Object.fromEntries(Object.entries(b.context).filter(([k])=>/CJ_PNO|PNO|SERIALNO|CJ_BASEINFO/i.test(k)).slice(0,20));
+  report.cjinfo_del_flag_sources=Object.keys(window).filter(k=>{try{return typeof window[k]==='function'&&/cjinfo_del_flag/i.test(String(window[k]));}catch(e){return false;}}).slice(0,5).map(k=>{const t=String(window[k]),i=t.search(/cjinfo_del_flag/i);return{name:k,snippet:t.slice(Math.max(0,i-300),i+200)};});
   if(c.student_id){
-    report.person_rules=await reimbursementRemunerationPersonSetup(c,b);
+    report.person_rules=await reimbursementRemunerationPersonSetup(c,b);report.person_setup_response=b.person_setup_response;report.context_after_setup=Object.fromEntries(Object.entries(b.context).filter(([k])=>/BASEINFO|PNO|G0SERIAL/i.test(k)));
     for(const[key,value]of Object.entries({'dd.state_ybx':'学生人员一般薪酬','dd.state':'学生','dd.abst':'学生其他劳务','dd.ff_startdate':c.activity.period_start,'dd.ff_enddate':c.activity.period_end,'dd.hastax':'T'}))b.set('277-'+key,value);
     for(const field of b.person.formFields)b.set('282-'+field.fieldname,'');
     b.set('282-dd.unino',c.student_id);b.set('61-jzxjff','');b.set('280-t.personid_jm','');b.set('280-t.name','');
@@ -170,7 +185,7 @@ async function reimbursementRemunerationInspect(c){
 }
 
 async function reimbursementRemunerationSave(c){
-  let dispatched=false,creationDispatched=false;const requests=[],steps=[];let eventDiagnostic=null;
+  let dispatched=false,creationDispatched=false,expectedPeople=null;const requests=[],steps=[],nativeResponses=[];let eventDiagnostic=null;
   try{
     if(c.execute!==true||!c.pending_registered||!c.expected_plan||!['add-person','create-claim','save'].includes(c.action))throw Error('REMUNERATION_API_PENDING_REQUIRED');
     const p=await reimbursementRemunerationInspect(c);
@@ -182,6 +197,8 @@ async function reimbursementRemunerationSave(c){
       const cmd=ReimbursementNativeProtocol.command(button.check_func,button.procs,context,{...b.form.typeMap,...b.person.typeMap});dispatched=true;
       if(c.action==='create-claim'&&button.btnguid==='85DE9208A69E45AA8A37DC7947F503FA')creationDispatched=true;
       const raw=await http.post('commonUpdate_responseButtonEvent.action',{cmd,projid:'WF_YBX',userContext:JSON.stringify(context),async:false},'text');
+      // 留存每次原生按钮的原始响应（截断），学校接受但未入清单时可据此追查，不靠重发取证。
+      nativeResponses.push({button:button.caption||'native_setup',response:typeof raw==='string'?raw.slice(0,4000):null});
       if(!button.caption&&button.procs===b.personDef.wins.find(w=>String(w.winno)==='199').beforeLoadProcs){
         reimbursementRemunerationApplyFieldEvent(raw,context,true);steps.push('native_setup');return;
       }
@@ -193,7 +210,7 @@ async function reimbursementRemunerationSave(c){
       if(response.confirmation_required){
         eventDiagnostic={button:button.caption,keys,response:raw};
         const message=response.message.replace(/<[^>]*>/g,'').replace(/&nbsp;/g,' '),counts=[...message.matchAll(/正确发放记录共\s*(\d+)\s*条[，,]\s*合计\s*([\d,.]+)\s*元/g)];
-        if(confirmed||c.action!=='create-claim'||button.btnguid!=='394EF3609EDB471E812179D639C5DD95'||counts.length!==1||/错误|异常|不允许|失败|超/.test(message)||Number(counts[0][1])!==b.rows.length||ReimbursementHttpValues.moneyCents(counts[0][2])!==ReimbursementHttpValues.moneyCents(c.activity.claim_amount))throw Error('REMUNERATION_API_CREATION_CONFIRMATION_SCOPE');
+        if(confirmed||c.action!=='create-claim'||button.btnguid!=='394EF3609EDB471E812179D639C5DD95'||counts.length!==1||/错误|异常|不允许|失败|超/.test(message)||Number(counts[0][1])!==expectedPeople||ReimbursementHttpValues.moneyCents(counts[0][2])!==ReimbursementHttpValues.moneyCents(c.activity.claim_amount))throw Error('REMUNERATION_API_CREATION_CONFIRMATION_SCOPE');
         for(const[key,value]of Object.entries(response.updates))set(key,value);
         steps.push('native_people_total_confirmed');
         // Native handleMsg's continue callback runs the same fixed procedures
@@ -219,10 +236,15 @@ async function reimbursementRemunerationSave(c){
     }
     if(get('61-taxable')==='Y')throw Error('REMUNERATION_API_WITHHOLDING_DATE_REQUIRES_CONFIRMED_SOURCE');set('277-dd.withholding_obligation_date','');
     if(c.action==='add-person'){
-      if(!c.student_id||b.rows.some(r=>r['t.unino']===c.student_id))throw Error('REMUNERATION_API_DUPLICATE_PERSON');
+      const existing=b.rows.filter(r=>r['t.unino']===c.student_id),repair=c.serial&&c.repair_student_id===c.student_id;
+      if(!c.student_id||(repair?existing.length!==1||ReimbursementHttpValues.moneyCents(existing[0]['t.AMT'])===ReimbursementHttpValues.moneyCents(c.activity.amount):existing.length))throw Error(repair?'REMUNERATION_API_REPAIR_SCOPE':'REMUNERATION_API_DUPLICATE_PERSON');
       const selected=reimbursementRemunerationSelectPerson(c,[p.person]),card=selected.card,person=selected.person;
       for(const field of b.person.formFields)set('282-'+field.fieldname,'');
       const rules=await reimbursementRemunerationPersonSetup(c,b);
+      // 学校按会话“当前单据”（0-g0Serialno，人员初始化时回显）挂接新增人员，客户端传值无效。
+      // 新单时会话仍指向其他单据（例如刚办理过的报销单），“添加”会写进那张单：派发前停止。
+      const current=String(b.pageCurrentBill||get('0-g0Serialno')||'').trim();
+      if(current&&current!==String(c.serial||''))throw Error('REMUNERATION_API_SESSION_BOUND_TO_OTHER_BILL:'+current);
       if(JSON.stringify(ReimbursementNativeForm.canonical(rules))!==JSON.stringify(ReimbursementNativeForm.canonical(p.person_rules)))throw Error('REMUNERATION_API_PERSON_RULES_CHANGED');
       const values={'dd.unino':c.student_id,'dd.sname':card.name.trim(),'dd.state':person.state.trim(),'dd.bankno':card.bankno+'!P!'+card.card_no+'!P!'+card.bankname,
         'dd.cardno':card.card_no,'dd.branchinfo':card.branchcode||'','dd.tele':person.tele||'','dd.jdata':card.other_information,'dd.company':person.company||'','dd.tech_post':person.tech_post||'',
@@ -231,8 +253,13 @@ async function reimbursementRemunerationSave(c){
       if(c.activity.reason.length>20||!c.activity.reason||ReimbursementHttpValues.moneyCents(c.activity.amount)<=0n)throw Error('REMUNERATION_API_REASON_OR_AMOUNT');
       ReimbursementNativeForm.validate(rules.form,new Set(rules.visible),get,['dd.unino','dd.amt','dd.premark']);
       await native(b.personDef.wins.find(w=>String(w.winno)==='199').func_btns.find(btn=>btn.btnguid==='289FA79F8B1D4C6F8E427D84000E92D9'));
+      // 学校回报的批内人数须等于本单原清单人数加本次新增（修复为不变）；不等说明写入了别的批次。
+      const info=/277-DD\.RESULTINFO:(\d+)!P!/i.exec(nativeResponses[nativeResponses.length-1]?.response||'');
+      const base=b.rows.length;
+      if(info&&Number(info[1])!==base+(repair?0:1))throw Error('REMUNERATION_API_BATCH_COUNT_MISMATCH:'+info[1]+'/'+(base+(repair?0:1)));
     }else{
       if(b.rows.length!==Object.keys(c.activity.approved_people).length)throw Error('REMUNERATION_API_COMPLETE_APPROVED_PERSON_SET_REQUIRED');
+      expectedPeople=b.rows.length;
       set('61-bankcheck_id','');set('61-bankolpaycheck_id','');set('0-zip_seq','');
       // 银行三要素前置检查不可因为是新HTTP入口而省略。
       for(const[url,flag,key]of [['bankOlpayCheck_BankCheckDtlExcel.action',get('0-BANKCHECK_URL')!=='F','61-bankolpaycheck_id'],['bankCheck_BankCheckDtlExcel.action',get('61-CJ_CHECJSYS')==='Y','61-bankcheck_id']]){
@@ -248,6 +275,6 @@ async function reimbursementRemunerationSave(c){
       }
     }
     const serial=c.serial||get('0-g0Serialno');if(c.action==='create-claim'&&!/^\d+$/.test(serial))throw Error('REMUNERATION_API_CREATED_SERIAL_UNKNOWN');
-    return{ok:true,action:'remuneration-save',operation:c.action,case_id:c.case_id,serial:c.serial||'',expected_userid:c.expected_userid,new_serial:c.action==='create-claim'?serial:null,business_transport:'native_http',system_write:dispatched,save_dispatched:dispatched,creation_procedure_dispatched:creationDispatched,steps,state:'saved_independent_readback_required',requests:[...p.requests,...b.requests,...requests]};
-  }catch(error){return{ok:false,action:'remuneration-save',operation:c.action,case_id:c.case_id,serial:c.serial||'',expected_userid:c.expected_userid,business_transport:'native_http',system_write:dispatched,save_dispatched:dispatched,creation_procedure_dispatched:creationDispatched,steps,state:dispatched?'unknown_original_remuneration_recovery_required':'rejected_before_save',error:String(error.message),event_diagnostic:eventDiagnostic,requests};}
+    return{ok:true,action:'remuneration-save',operation:c.action,case_id:c.case_id,serial:c.serial||'',expected_userid:c.expected_userid,new_serial:c.action==='create-claim'?serial:null,business_transport:'native_http',system_write:dispatched,save_dispatched:dispatched,creation_procedure_dispatched:creationDispatched,steps,native_responses:nativeResponses,state:'saved_independent_readback_required',requests:[...p.requests,...b.requests,...requests]};
+  }catch(error){return{ok:false,action:'remuneration-save',operation:c.action,case_id:c.case_id,serial:c.serial||'',expected_userid:c.expected_userid,business_transport:'native_http',system_write:dispatched,save_dispatched:dispatched,creation_procedure_dispatched:creationDispatched,steps,state:dispatched?'unknown_original_remuneration_recovery_required':'rejected_before_save',error:String(error.message),event_diagnostic:eventDiagnostic,native_responses:nativeResponses,requests};}
 }

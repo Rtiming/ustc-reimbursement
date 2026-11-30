@@ -1,5 +1,28 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
-const code=['finance_native_protocol.js','finance_native_form.js','finance_workflow_api.js'].map(f=>fs.readFileSync(path.join(__dirname,'../tools',f),'utf8')).join('\n');
+const code=['finance_account.js','finance_page_contract.js','finance_native_protocol.js','finance_native_form.js','finance_submission_api.js','finance_workflow_api.js'].map(f=>fs.readFileSync(path.join(__dirname,'../tools',f),'utf8')).join('\n');
+async function workflowTemplate(account,changed=false) {
+ const {webcrypto,createHash}=require('node:crypto');
+ const digest=value=>createHash('sha256').update(value).digest('hex');
+ const template=id=>'<main>\n    <div id="sys_abc" style="display: none">\n      '+id+'\n    </div>\n</main>';
+ const values={};
+ const sandbox=vm.createContext({crypto:webcrypto,TextEncoder,
+  createReimbursementHttp:()=>({
+   contextCopy:()=>({data:values,set:(k,v)=>values[k]=v,get:k=>values[k]}),
+   post:async (url,data)=>{
+    if(url==='commonUpdate_responseButtonEvent.action')return 'pass';
+    if(url==='redirectCustomPage.action')return data.url.endsWith('bx_dtl.jsp')?template(account)+(changed?'!':''):'shell';
+    throw Error('FIXTURE_PRINT_REACHED');
+   }
+  }),
+  reimbursementBusinessApi:async()=>({bill:{},sections:[{funcno:'60',rows:[{ABST:'合成',REQ_TELE:'1'}]}]}),
+  reimbursementAmountDefinition:async()=>({wins:[{winno:'41',beforeLoadProcs:[]}]}),
+  sample:{serial:'123',expected_userid:account,workflow_contract:{},plan:{summary:'合成',phone:'1'},
+   submission_contract:{shell_sha256:digest('shell'),inner_sha256:digest(template('{{YBX_ACCOUNT}}')),
+    normalizers:{inner_sha256:['sys_abc_account_v1']}}}});
+ vm.runInContext(code,sandbox);
+ vm.runInContext("reimbursementWorkflowApply=()=>{};",sandbox);
+ return vm.runInContext('reimbursementWorkflowBuildScoped(sample)',sandbox);
+}
 async function fixture(action,mode='ok'){
  const values={'0-LC_SIGNTYPE':'no','0-YBX_WF_NAME':'YBX_LC','0-Is_ChengNuoShu':'Y','61-LC_ABST':'本案工作流','0-buss_var_list':'','0-USERINFO.USERID':'TEST001'},store={},calls=[];
  const key=k=>(k.startsWith('0-')?'':'WF_YBX$')+k.toUpperCase(),set=(k,v)=>store[key(k)]=v,get=k=>store[key(k)];Object.entries(values).forEach(([k,v])=>set(k,v));set('61-serialno','123');
@@ -7,13 +30,24 @@ async function fixture(action,mode='ok'){
  const button=caption=>({caption,check_func:'',procs:['`$'+'a'.repeat(32)+':#61-serialno#;#0-userinfo.userid#']});
  const report={original:{bill:{'t.status':'-99','t.lc_finish':'F'},options:{print:'N',proofs:[]}},native_error_present:mode==='material',environment:{stable:true},promise_sha256:'promise-hash',definition_sha256:'fixed',requests:[]};
  const c={execute:true,pending_registered:true,action,case_id:'fixture',serial:'123',expected_userid:'TEST001',plan:{submit_authorized:true,promise_sha256:mode==='unacknowledged'?'other':'promise-hash'},expected_plan:report,next_verified:true,next_messages:{},workflow_contract:{next:button('下一步'),promise:button('已阅读遵守并提交'),submit:button('REAL_提交'),department:button('保存')}};
+ if(['electronic','electronic-mismatch','contract-mismatch'].includes(mode)){
+   c.effective_options={delegate_finance_print:{value:true,source:'D0010'},contract_exists:{value:false,source:'D0007'}};
+   if(mode!=='electronic-mismatch')report.original.options.print='Y';
+   report.original.options.proofs=[{contract:true,selected:mode==='contract-mismatch'?'Y':'N'}];
+ }
  if(mode==='signature')set('0-LC_SIGNTYPE','external');if(mode==='department')set('0-buss_var_list','selection');if(mode==='prompt')c.next_messages={'61-tipinfo':'需本人阅读'};
  const http={post:async(url,data)=>{calls.push({url,data});if(url==='workflow_getSecretaryDef.action')return{code:'success',data:mode==='secretary'?[{}]:[]};if(url==='wfNew_getCollabStatus.action')return mode==='collab'?'wait':'ok';if(url==='commonUpdate_responseButtonEvent.action'){if(mode==='unknown')throw Error('timeout');if(mode==='department-callback')return 'afterjs:local(0-buss_var_list:TEST_ROLE)';if(mode==='unsafe-callback')return 'afterjs:run()';return action==='next'?'passlocal(61-lc_abst:本案工作流;0-buss_var_list:)':'pass';}if(url==='ybxPrint_yb4PrintHtml.action')return'created';throw Error('unexpected:'+url);}};
  const ctx=vm.createContext({}),b={report,http,context:store,set,get};vm.runInContext(code,ctx);ctx.reimbursementWorkflowBuild=async()=>b;
  const result=await vm.runInContext('reimbursementWorkflowSave('+JSON.stringify(c)+')',ctx);return{result,calls};
 }
 (async()=>{
+ for(const account of ['TEST001','TEST002'])await assert.rejects(workflowTemplate(account),/FIXTURE_PRINT_REACHED/);
+ await assert.rejects(workflowTemplate('TEST002',true),/WORKFLOW_API_TEMPLATE_CHANGED/);
  const next=await fixture('next');assert.equal(next.result.ok,true);assert.equal(next.result.workflow_started_by_action,false);assert.equal(next.calls.length,1);
+ const electronic=await fixture('next','electronic');assert.equal(electronic.result.ok,true);assert.equal(electronic.calls.length,1);
+ for(const mode of ['electronic-mismatch','contract-mismatch']){
+   const mismatch=await fixture('next',mode);assert.equal(mismatch.result.error,'WORKFLOW_API_OPTIONS_NOT_SAVED');assert.equal(mismatch.calls.length,0);
+ }
  const promise=await fixture('promise');assert.equal(promise.result.ok,true,JSON.stringify(promise.result));const save=promise.calls.find(c=>c.url==='commonUpdate_responseButtonEvent.action');
  assert(save.data.cmd.includes('wfVars:\":[]\"'));assert(save.data.cmd.includes('wfUniKey:\"\"'));assert(save.data.cmd.includes('wfNodeId:\"\"'));assert.equal(promise.result.final_applicant_approval_executed,false);assert.equal(promise.result.sms_sent,false);
  const emptyComment=await fixture('promise','missing-comment');assert.equal(emptyComment.result.ok,true);assert(emptyComment.calls.find(c=>c.url==='commonUpdate_responseButtonEvent.action').data.cmd.includes('wfComment:""'));

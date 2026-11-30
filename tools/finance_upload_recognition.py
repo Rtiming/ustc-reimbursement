@@ -18,6 +18,15 @@ def source(recovery=False):
     from finance_http import source as compose
     return compose('retry')+'\n'+(ROOT/'tools/finance_upload_recognition_api.js').read_text()
 
+def inventory_rejected_before_ocr(envelope,script,code,config):
+    # BUSINESS_API inventory queries occur before OCR in native_guarded_ocr_v1.
+    # An OCR timeout, missing marker or an arbitrary script never qualifies.
+    error='BUSINESS_API_REQUEST_UNKNOWN:commonQuery_doQuery.action:timeout:http=0:ready=0:text=timeout'
+    expected='(async()=>{\n'+code+'\nreturn await reimbursementUploadRecognition('+json.dumps(config,ensure_ascii=False)+');})()'
+    return(config.get('recognition_protocol')=='native_guarded_ocr_v1'and not config.get('recovery')
+        and envelope.get('phase')=='script_completed'and envelope.get('result')=={'ok':False,'error':error}
+        and bool(envelope.get('executed_at_utc'))and envelope.get('source_sha256')==sha(script)and script.read_text()==expected)
+
 def timeout_proofs(job,files):
     proofs=[]
     for i,f in enumerate(files):
@@ -28,17 +37,21 @@ def timeout_proofs(job,files):
 
 def original(paths,input_path):
     from finance_native_upload import SCHEMA,upload_sources
+    from finance_native_create import checked, checked_text
     from reimburse import freeze_upload_batch
-    p=read(paths['state'].parent/'pending_write.json');v=p.get('verification',{});c=read(input_path)
-    if p.get('operation')!='invoice:http-upload' or v.get('schema')!=SCHEMA or v.get('input')!=str(input_path) or v.get('input_sha256')!=sha(input_path):raise ValueError('须保留原HTTP上传pending和源输入')
-    if sha(paths['form'])!=v.get('form_sha256') or sha(paths['invoices'])!=c['manifest_sha256'] or sha(v['prepare'])!=v['prepare_sha256'] or sha(input_path.parent/'native-upload-adapter.js')!=c['adapter_sha256']:raise ValueError('原上传证据变化')
+    p=read(paths['state'].parent/'pending_write.json');v=p.get('verification',{})
+    if p.get('operation')!='invoice:http-upload' or v.get('schema')!=SCHEMA or v.get('input')!=str(input_path):raise ValueError('须保留原HTTP上传pending和源输入')
+    c=checked({'path':input_path,'sha256':v['input_sha256']})
+    checked({'path':v['prepare'],'sha256':v['prepare_sha256']})
+    checked_text({'path':input_path.parent/'native-upload-adapter.js','sha256':c['adapter_sha256']})
+    if sha(paths['form'])!=v.get('form_sha256') or sha(paths['invoices'])!=c['manifest_sha256']:raise ValueError('原上传证据变化')
     current=freeze_upload_batch(paths,c['case_id'],c['offset'],c['batch']['count'],expected_userid=c['expected_userid'])
     if current['batch']!=c['batch'] or upload_sources(paths,current)!=c['sources']:raise ValueError('原上传来源变化')
     saved=read(v['save_receipt']);b=saved.get('result',{})
     if saved.get('phase')!='script_completed' or b.get('ok')is not True or b.get('phase')!='save_accepted' or b.get('save_dispatched')is not True or b.get('batch')!=c['batch'] or len(b.get('files',[]))!=len(c['sources']):raise ValueError('原保存尚未明确完成，只恢复原marker')
     files=[]
     for f,s in zip(b['files'],c['sources']):
-        if f.get('name')!=s['name'] or f.get('sha256')!=s['sha256'] or f.get('phase')!='upload_received' or not re.fullmatch('[a-fA-F0-9]{32}',f.get('filecode','')) or Path(s['name']).suffix.lower()not in {'.pdf','.ofd'}:raise ValueError('只接原保存PDF/OFD的精确filecode和SHA')
+        if f.get('name')!=s['name'] or f.get('sha256')!=s['sha256'] or f.get('phase')!='upload_received' or not re.fullmatch('[a-fA-F0-9]{32}',f.get('filecode','')) or Path(s['name']).suffix.lower()not in {'.pdf','.ofd','.png','.jpg','.jpeg'}:raise ValueError('只接原保存PDF/OFD/图像的精确filecode和SHA')
         files.append({**s,'filecode':f['filecode']})
     return c,files
 
@@ -75,19 +88,31 @@ def command(service,request,folder):
 def run(path,output,runtime=subprocess.run,*,resume=False):
     from finance_native_upload import frozen
     from operator_support import bundle
-    c=read(path);_,paths=bundle(c['bundle']);origin,files=original(paths,Path(c['original_input']))
-    code=(path.parent/'recognition-adapter.js').read_text()
-    recovery=c.get('recovery')is True
-    if sha(c['original_input'])!=c['original_input_sha256'] or sha(path.parent/'recognition-adapter.js')!=c['adapter_sha256'] or code!=source(recovery) or files!=c['files'] or c['contract']!=read(ROOT/'data/finance_upload_recognition_contract.json'):raise ValueError('识别接续证据或实现变化')
+    from finance_frozen_recovery import frozen_bytes, frozen_text
+    input_bytes=path.read_bytes()
+    c=json.loads(input_bytes)
+    recovery=c.get('recovery') is True
+    # 原上传任务的独占意图登记了识别输入SHA，早于任何识别派发。
+    intent=Path(c['original_input']).parent/('recognition-native-recovery.json'if recovery else'recognition-continuation.json')
+    binding={'input':str(path),'sha256':hashlib.sha256(input_bytes).hexdigest(),
+             'original_upload_job_id':c['original_upload_job_id'],'no_replay':True}
+    if resume and (not intent.is_file() or read(intent)!=binding):
+        raise ValueError('须原识别续办登记的冻结输入')
+    _,paths=bundle(c['bundle']);origin,files=original(paths,Path(c['original_input']))
+    code=frozen_text(path.parent/'recognition-adapter.js',c['adapter_sha256'])
+    if sha(c['original_input'])!=c['original_input_sha256'] or files!=c['files'] or (
+            not resume and (code!=source(recovery) or c['contract']!=read(ROOT/'data/finance_upload_recognition_contract.json'))):
+        raise ValueError('识别接续证据或实现变化')
     if recovery:
-        if c['retry_contract']!=read(ROOT/'data/finance_retry_contract.json') or not c.get('failed_receipts'):raise ValueError('原生重识别合同缺失')
+        if not c.get('failed_receipts') or not resume and c['retry_contract']!=read(ROOT/'data/finance_retry_contract.json'):
+            raise ValueError('原生重识别合同缺失')
         for proof in c['failed_receipts']:
-            if sha(proof['path'])!=proof['sha256'] or sha(Path(proof['path']).with_suffix('.js'))!=proof['script_sha256']:raise ValueError('原超时证据变化')
+            frozen_bytes(proof['path'],proof['sha256'],error='原超时证据变化')
+            frozen_bytes(Path(proof['path']).with_suffix('.js'),proof['script_sha256'],error='原超时证据变化')
     if not c['execute']:
         frozen(output,{'ok':True,'state':'recognition_continuation_preview','files':files,'system_write':False});return 0
     # This original-job ledger prevents a different request/page from repeating recognition.
-    intent=Path(c['original_input']).parent/('recognition-native-recovery.json'if recovery else'recognition-continuation.json')
-    frozen(intent,{'input':str(path),'sha256':sha(path),'original_upload_job_id':c['original_upload_job_id'],'no_replay':True})
+    frozen(intent,binding)
     results=[]
     for i,f in enumerate(files):
         script=path.parent/f'recognition-{i}.js';receipt=script.with_suffix('.json')
@@ -96,7 +121,17 @@ def run(path,output,runtime=subprocess.run,*,resume=False):
             if not script.exists():raise ValueError('原识别子脚本缺失')
             if receipt.exists():
                 previous=read(receipt)
-                if previous.get('source_sha256')!=sha(script):raise ValueError('原识别子脚本SHA变化')
+                frozen_bytes(script,previous.get('source_sha256'),error='原识别子脚本SHA变化')
+                config={**c,'file':f,'pending_registered':True,'original_save_accepted':True}
+                if inventory_rejected_before_ocr(previous,script,code,config):
+                    retry=path.parent/f'recognition-{i}-preflight-retry.js';retried=retry.with_suffix('.json')
+                    if not retry.exists()and not retried.exists():
+                        frozen(path.parent/f'recognition-{i}-preflight-retry-evidence.json',{'original_receipt':str(receipt),'original_receipt_sha256':sha(receipt),'original_script_sha256':sha(script),'read_only_inventory_failed':True,'original_ocr_dispatched':False})
+                        retry.write_text(script.read_text());retry.chmod(0o600)
+                        result=runtime([sys.executable,str(ROOT/'tools/edge_runtime.py'),str(retry),'--output',str(retried),'--tab-id',c['tab_id'],'--operation-kind','write','--timeout','60','--quiet'])
+                    result=read(retried)if retried.exists()else{}
+                    results.append({'filecode':f['filecode'],'original_receipt':str(receipt),'preflight_retry_receipt':str(retried),'original_ocr_dispatched':False,'state':'completed'if result.get('phase')=='script_completed'and result.get('source_sha256')==sha(retry)and result.get('result',{}).get('ok')is True else'unknown_requires_inventory'})
+                    continue
                 results.append({'filecode':f['filecode'],'original_receipt':str(receipt),'replayed':False,
                     'state':'completed'if previous.get('phase')=='script_completed'and previous.get('result',{}).get('ok')is True else'unknown_requires_inventory'})
             else:results.append({'filecode':f['filecode'],'state':'prepared_not_replayed','replayed':False})

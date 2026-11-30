@@ -14,8 +14,7 @@ async function reimbursementReturnedPrepare(c) {
   const requests=[],http=createReimbursementHttp(c.expected_userid,{prefix:'RETURNED_API',requests,timeout:15000,allowed:['definition']});
   const d=await http.post('loadDefinition.action?type=W',{winno:'70',projid:'WF_YBX'});
   const projection=Object.fromEntries(['wins','funcs','funcMap','actMap'].map(k=>[k,d[k]]));
-  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(ReimbursementNativeForm.canonical(projection))));
-  const digest=[...new Uint8Array(hash)].map(n=>n.toString(16).padStart(2,'0')).join('');
+  const digest=await ReimbursementPageContract.sha256(JSON.stringify(ReimbursementNativeForm.canonical(projection)));
   const buttons=d.wins.find(w=>String(w.winno)==='71')?.func_btns.filter(b=>b.btnguid===c.returned_contract.button.btnguid)||[];
   if(digest!==c.returned_contract.definition_sha256||buttons.length!==1||JSON.stringify(ReimbursementNativeForm.canonical(buttons[0]))!==JSON.stringify(ReimbursementNativeForm.canonical(c.returned_contract.button))||buttons[0].caption!=='修改'||buttons[0].wf_enabled)throw Error('RETURNED_API_DEFINITION_CHANGED');
   const read=await reimbursementBusinessApi({...c,action:'bill-read',domain:'used_invoices',contracts:c.used_contracts});

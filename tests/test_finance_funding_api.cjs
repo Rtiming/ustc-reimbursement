@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const {webcrypto,createHash}=require('node:crypto');
-const source=['finance_http.js','finance_native_protocol.js','finance_funding_api.js'].map(n=>fs.readFileSync(__dirname+'/../tools/'+n,'utf8')).join('\n');
+const source=['finance_page_contract.js','finance_http.js','finance_native_protocol.js','finance_funding_api.js'].map(n=>fs.readFileSync(__dirname+'/../tools/'+n,'utf8')).join('\n');
 const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
 async function run(mode='ok',write=false){
   const init='`$'+'a'.repeat(32),choose='`$'+'b'.repeat(32),save='`$'+'c'.repeat(32);
@@ -13,7 +13,7 @@ async function run(mode='ok',write=false){
   const $={getProjID:()=> 'WF_YBX',UC:{userData:uc,bindData:()=> 'TEST001'},ajax:o=>{
     sent.push(o);let result=definition;
     if(o.url==='commonUpdate_responseButtonEvent.action'){
-      const data=JSON.parse(o.data.userContext);assert.equal(data['WF_YBX$61-SERIALNO'],'123');assert.equal(data['WF_YBX$61-ISMULTI_PROJ'],'Y');
+      const data=JSON.parse(o.data.userContext);assert.equal(data['WF_YBX$61-SERIALNO'],'123');assert.equal(data['WF_YBX$61-ISMULTI_PROJ'],'Y');assert.equal(data['0-G0SERIALNO'],'123');
       if(mode==='timeout')return{done(){return this;},fail(fn){fn({},'timeout');return this;}};
       if(o.data.cmd.includes(choose)){
         const row=candidates.find(r=>r['t.uni_prj_code']===data['WF_YBX$242-T.UNI_PRJ_CODE']);
@@ -53,6 +53,27 @@ async function run(mode='ok',write=false){
     return result;
   }finally{assert.equal(JSON.stringify(uc),before);}
 }
+async function nativeWire(mode){
+  function serializer(check,procs,workflow,target){
+    const data=window.jQuery.UC.userData;
+    target['0-USERINFO.USERID']=data['0-USERINFO.USERID'];
+    target['0-G0SERIALNO']=data['0-G0SERIALNO'];
+    target['61-SERIALNO']=mode==='wrong_serial'?'OTHER':data['WF_YBX$61-SERIALNO'];
+    return ReimbursementNativeProtocol.command(check,procs,data,{});
+  }
+  const context={'0-USERINFO.USERID':'TEST001','0-G0SERIALNO':'123','WF_YBX$61-SERIALNO':'123'};
+  const original={'0-USERINFO.USERID':'TEST001','WF_YBX$61-SERIALNO':'OTHER'};
+  const pages={PAGE:{wins:[{funcno:'101'}]}},page={list:pages,mainWin:{PAGE:'70'},idFunc:{getCurrPageKey:()=> 'PAGE'},btn:{}};
+  const c={serial:'123',expected_userid:'TEST001',funding_contract:{native_serializer_sha256:mode==='wrong_hash'?'0'.repeat(64):createHash('sha256').update(String(serializer)).digest('hex')}};
+  const built={definition:{wins:[{funcno:'242'},{funcno:'243'}]},save:{check_func:'',procs:['`$'+'a'.repeat(32)+':#61-serialno#;#0-userinfo.userid#']}};
+  const sandbox=vm.createContext({performance,crypto:webcrypto,TextEncoder,mode,window:{jQuery:{UC:{userData:original},page}},built,c,context});
+  vm.runInContext(source+'\nwindow.jQuery.page.btn.generateCmd='+String(serializer)+';',sandbox);
+  try{
+    const wire=await vm.runInContext('reimbursementFundingNativeSaveWire(built,c,context)',sandbox);
+    assert.equal(wire.page_context_restored,true);assert.equal(wire.context['61-SERIALNO'],'123');
+    assert.equal(wire.context['0-G0SERIALNO'],'123');
+  }finally{assert.equal(page.list,pages);assert.equal(sandbox.window.jQuery.UC.userData,original);}
+}
 (async()=>{
   assert.equal((await run()).save_dispatched,false);
   assert.deepEqual(JSON.parse(JSON.stringify((await run('empty_default')).changes)),{projects:['F1']});
@@ -65,5 +86,8 @@ async function run(mode='ok',write=false){
   for(const mode of ['drift','no_intent'])assert.equal((await run(mode,true)).state,'rejected_before_save');
   assert.equal((await run('noop',true)).state,'already_matches_readback_required');
   assert(!/\.click\s*\(|\.trigger\s*\(|dispatchEvent|eval\s*\(/.test(source));
+  await nativeWire('ok');
+  await assert.rejects(()=>nativeWire('wrong_serial'),/SERIALIZATION_DIFFERENT/);
+  await assert.rejects(()=>nativeWire('wrong_hash'),/SERIALIZER_CHANGED/);
   console.log('funding HTTP: pinned candidate identity, no preview writes, bounded mutation sequence, unknown outcome and no UI passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

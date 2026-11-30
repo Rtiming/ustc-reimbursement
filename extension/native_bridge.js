@@ -69,6 +69,36 @@ async function target(id, scope = 'access', expectedWindowId = null) {
   return tabs[0];
 }
 
+function sessionHost(raw) {
+  try { return ['cwzh.ustc.edu.cn', 'id.ustc.edu.cn'].includes(new URL(raw).hostname); }
+  catch (_) { return false; }
+}
+
+function tabSummary(tab) {
+  const u = new URL(tab.url);
+  return {window_id: String(tab.windowId), tab_id: String(tab.id), loading: tab.status === 'loading',
+    path: u.origin + u.pathname.split(';')[0], active: !!tab.active, discarded: !!tab.discarded,
+    frozen: typeof tab.frozen === 'boolean' ? tab.frozen : null,
+    auto_discardable: typeof tab.autoDiscardable === 'boolean' ? tab.autoDiscardable : null};
+}
+
+async function tidyCloseTab(args) {
+  if (SYNTHETIC) throw Error('synthetic_operation_disabled');
+  if (!args.expected_epoch || !/^\d+$/.test(args.tab_id) || !/^\d+$/.test(args.expected_window_id) ||
+      ['active', 'discarded', 'frozen'].some(key => typeof args[key] !== 'boolean' && args[key] !== null))
+    throw Error('invalid_tab');
+  const tab = await target(args.tab_id, 'access', args.expected_window_id);
+  const window = await chrome.windows.get(tab.windowId);
+  const current = await target(args.tab_id, 'access', args.expected_window_id);
+  const snapshot = tabSummary(current);
+  if (window.type !== 'normal' || current.url !== tab.url || snapshot.loading ||
+      (current.active && window.focused) ||
+      ['path', 'active', 'discarded', 'frozen'].some(key => snapshot[key] !== args[key]))
+    throw Error('user_selection_changed');
+  await chrome.tabs.remove(tab.id);
+  return {tab_id: String(tab.id), window_id: String(tab.windowId), closed: true};
+}
+
 async function inventory() {
   const wins = await chrome.windows.getAll({populate: true, windowTypes: ['normal']});
   const allTabs = await chrome.tabs.query({});
@@ -77,13 +107,12 @@ async function inventory() {
     all_tab_ids: allTabs.map(t => String(t.id)), all_tab_count: allTabs.length,
     tab_inventory_complete: true, tab_inventory_scope: 'extension_visible_profile_tabs', window_inventory_scope: 'normal',
     edge_frontmost: wins.some(w => w.focused),
-    windows: wins.map(w => ({window_id: String(w.id), visible: w.state !== 'minimized', minimized: w.state === 'minimized', active_tab_id: String((w.tabs.find(t => t.active) || {}).id || '')})),
-    tabs: wins.flatMap(w => w.tabs.filter(t => allowed(t.url)).map(t => {
-      const u = new URL(t.url);
-      return {window_id: String(w.id), tab_id: String(t.id), loading: t.status === 'loading', path: u.origin + u.pathname.split(';')[0],
-        active:!!t.active,discarded:!!t.discarded,frozen:typeof t.frozen==='boolean'?t.frozen:null,
-        auto_discardable:typeof t.autoDiscardable==='boolean'?t.autoDiscardable:null};
-    }))
+    windows: wins.map(w => ({window_id: String(w.id), visible: w.state !== 'minimized', minimized: w.state === 'minimized',
+      focused: !!w.focused, active_tab_id: String((w.tabs.find(t => t.active) || {}).id || '')})),
+    tabs: wins.flatMap(w => w.tabs.filter(t => allowed(t.url)).map(tabSummary)),
+    session_tabs: wins.flatMap(w => w.tabs.filter(t => sessionHost(t.url)).map(t => ({
+      ...tabSummary(t), finance_scope: allowed(t.url), foreground: !!(w.focused && t.active)
+    })))
   };
 }
 
@@ -98,7 +127,7 @@ async function evaluate(args) {
       const u = new URL(location.href);
       let valid = ['https://cwzh.ustc.edu.cn', 'http://cwzh.ustc.edu.cn'].includes(u.origin);
       if (scope === 'finance') valid = u.origin === 'https://cwzh.ustc.edu.cn' && u.pathname.split(';')[0] === '/YBX/main.jsp';
-      else if (u.origin === 'https://id.ustc.edu.cn' && u.pathname === '/cas/login') {
+      else if (u.origin === 'https://id.ustc.edu.cn' && u.pathname.replace(/;jsessionid=[^/]+/ig, '') === '/cas/login') {
         try { valid = ['https://cwzh.ustc.edu.cn', 'http://cwzh.ustc.edu.cn'].includes(new URL(u.searchParams.get('service')).origin); } catch (_) { valid = false; }
       }
       if (!valid) throw new Error('wrong_origin');
@@ -108,11 +137,73 @@ async function evaluate(args) {
   return values[0].result;
 }
 
+async function portalAccess(args) {
+  if(Object.keys(args).some(k=>!['tab_id','expected_window_id','expected_epoch','action'].includes(k))||!['inspect','enter','upgrade','observe-login'].includes(args.action))throw Error('invalid_evaluate');
+  const tab=await target(args.tab_id,'access',args.expected_window_id??null);
+  const surface = new URL(tab.url);
+  const path = surface.pathname.split(';')[0];
+  if (args.action === 'observe-login') {
+    if (!args.expected_epoch || !/^\d+$/.test(String(args.tab_id)) || surface.username || surface.password) throw Error('invalid_evaluate');
+    let state = 'original_page_unverified';
+    if (tab.discarded || tab.frozen || tab.status === 'loading') state = 'original_tab_loading';
+    else if (surface.origin === 'https://id.ustc.edu.cn' && path === '/cas/login') {
+      const targets = surface.searchParams.getAll('service');
+      if (targets.length !== 1 || new URL(targets[0]).username || new URL(targets[0]).password) throw Error('wrong_origin');
+      state = 'owner_login_pending';
+    }
+    else if (['https://cwzh.ustc.edu.cn','http://cwzh.ustc.edu.cn'].includes(surface.origin) && path === '/WFManager/home2.jsp') state = 'finance_home';
+    else if (surface.origin === 'https://cwzh.ustc.edu.cn' && path === '/YBX/main.jsp') {
+      const values = await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func:() => {
+        if (location.origin !== 'https://cwzh.ustc.edu.cn' || location.pathname.split(';')[0] !== '/YBX/main.jsp') return 'original_page_unverified';
+        return globalThis.$?.getProjID?.() === 'WF_YBX' ? 'ready' : 'finance_loading';
+      }});
+      if (values.length !== 1 || !['original_page_unverified','finance_loading','ready'].includes(values[0].result)) throw Error('invalid_native_response');
+      state = values[0].result;
+    }
+    const current = await chrome.tabs.get(tab.id);
+    if (current.windowId !== tab.windowId || current.url !== tab.url) throw Error('tab_window_mismatch');
+    return JSON.stringify({state,login_verified:state === 'ready',tab_id:String(tab.id),window_id:String(tab.windowId)});
+  }
+  if (surface.username || surface.password || path !== '/WFManager/home2.jsp') throw Error('wrong_origin');
+  if (surface.origin === 'http://cwzh.ustc.edu.cn') {
+    if (args.action === 'inspect') return JSON.stringify({state:'finance_home', path:surface.origin + path, login_verified:false});
+    if (args.action !== 'upgrade') throw Error('wrong_origin');
+    await chrome.tabs.update(tab.id, {url:'https://cwzh.ustc.edu.cn/WFManager/home2.jsp'});
+    return JSON.stringify({state:'secure_finance_entry'});
+  }
+  if (surface.origin !== 'https://cwzh.ustc.edu.cn' || args.action === 'upgrade') throw Error('wrong_origin');
+  const values=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',injectImmediately:true,func:action=>{
+    const path=location.pathname.replace(/;jsessionid=[^/]+/ig,'');
+    if(location.origin!=='https://cwzh.ustc.edu.cn'||path!=='/WFManager/home2.jsp')throw Error('wrong_origin');
+    if(action==='inspect'){
+      const loading = document.readyState !== 'complete' && !document.getElementById('YBX');
+      return JSON.stringify({state:loading?'finance_portal_loading':'finance_home',path:location.origin+path,login_verified:false});
+    }
+    const entries=[...document.querySelectorAll('a')].filter(e=>e.textContent.trim()==='智能报销'&&e.getClientRects().length);
+    if(entries.length!==1||!/^javascript:\s*navToPrj\(\s*['"]YBX['"]\s*\)\s*;?$/.test(entries[0].getAttribute('href')||''))return JSON.stringify({state:'finance_entry_required',matches:entries.length});
+    const raw=document.getElementById('YBX')?.getAttribute('url')||'';
+    if(!raw.startsWith('WINOPEN'))throw Error('wrong_origin');
+    const target=new URL(raw.slice(7),location.href),keys=[...target.searchParams.keys()].sort();
+    if(target.origin!==location.origin||target.pathname!=='/YBX/main2.jsp'||target.username||target.password||JSON.stringify(keys)!==JSON.stringify(['context','pId'])||keys.some(k=>!target.searchParams.get(k)))throw Error('wrong_origin');
+    location.assign(target.href);return JSON.stringify({state:'finance_entry_opened',transport:'native_entry_url',ui_actions_executed:false});
+  },args:[args.action]});
+  if(values.length!==1||typeof values[0].result!=='string')throw Error('invalid_native_response');
+  return values[0].result;
+}
+
+function isRecoverableFinancePage(url, scope) {
+  const {origin, pathname} = new URL(url);
+  const path = pathname.split(';')[0];
+  if (path === '/WF_YB4_6/main.jsp' || path === '/WF_YB4_6/login.html')
+    return scope === 'access' && origin === 'https://cwzh.ustc.edu.cn';
+  return ['/YBX/main.jsp', ...(scope === 'access'
+    ? ['/cas/login', '/YBX/login.html', '/WFManager/home2.jsp'] : [])].includes(path);
+}
+
 async function wakeFinanceTab(args){
   if(Object.keys(args).some(k=>!['tab_id','expected_window_id','expected_epoch','scope','source'].includes(k)))throw Error('invalid_evaluate');
   const tab=await target(args.tab_id,args.scope==='access'?'access':'finance',args.expected_window_id??null);
-  const path=new URL(tab.url).pathname.split(';')[0];
-  if(!['/YBX/main.jsp',...(args.scope==='access'?['/cas/login','/YBX/login.html','/WFManager/home2.jsp']:[])].includes(path))throw Error('wrong_origin');
+  if (!isRecoverableFinancePage(tab.url, args.scope)) throw Error('wrong_origin');
   if(tab.discarded)throw Error('tab_discarded');
   const win=await chrome.windows.get(tab.windowId,{populate:true});
   const active=(win.tabs||await chrome.tabs.query({windowId:tab.windowId})).find(t=>t.active);
@@ -140,7 +231,7 @@ async function relocateFinanceTab(args){
   if(SYNTHETIC)throw Error('synthetic_operation_disabled');
   if(Object.keys(args).some(k=>!['tab_id','expected_window_id','expected_epoch','scope','expected_active_tab_id'].includes(k))||!args.expected_window_id || args.scope && !['finance','access'].includes(args.scope))throw Error('invalid_create');
   const tab=await target(args.tab_id,args.scope==='access'?'access':'finance',args.expected_window_id);
-  if(!['/YBX/main.jsp',...(args.scope==='access'?['/cas/login','/YBX/login.html','/WFManager/home2.jsp']:[])].includes(new URL(tab.url).pathname.split(';')[0]))throw Error('wrong_origin');
+  if (!isRecoverableFinancePage(tab.url, args.scope)) throw Error('wrong_origin');
   const old=await chrome.windows.get(tab.windowId,{populate:true});
   // 混合窗口只移走后台原页，必须绑定同次盘点的活动标签；不切用户当前页。
   const selection=args.expected_active_tab_id;
@@ -199,6 +290,138 @@ async function createPage(args, entry = ENTRY) {
           active_tab_requested: !args.silent, silent: args.silent};
 }
 
+// BEGIN GENERATED USTC CAS
+async function submitUstcCas(mode, identity, memoryUser, memoryPassword) {
+  const inspect = function inspectUstcCas(serviceId) {
+  const path = 'https://id.ustc.edu.cn/cas/login';
+  const normalPath = value => value.replace(/;jsessionid=[^/]+/ig, '');
+  const url = new URL(location.href);
+  const stopped = state => ({state, login_verified:false});
+  if (url.origin !== 'https://id.ustc.edu.cn' || normalPath(url.pathname) !== '/cas/login' || url.username || url.password)
+    return stopped('wrong_login_page');
+  const finance = serviceId === 'finance';
+  if (!finance && serviceId !== 'owner') return stopped('wrong_login_service');
+  let service;
+  if (finance) {
+    const targets = url.searchParams.getAll('service');
+    if (targets.length !== 1) return stopped('wrong_login_service');
+    try { service = new URL(targets[0]); } catch (_) { return stopped('wrong_login_service'); }
+    if (!['https://cwzh.ustc.edu.cn','http://cwzh.ustc.edu.cn'].includes(service.origin) ||
+        !['/WFManager/home2.jsp','/YBX/main.jsp'].includes(normalPath(service.pathname)) || service.username || service.password)
+      return stopped('wrong_login_service');
+  }
+  const visible = element => {
+    if (!element?.getClientRects().length) return false;
+    if (typeof getComputedStyle !== 'function') return true;
+    const style = getComputedStyle(element);
+    return style.visibility !== 'hidden' && style.visibility !== 'collapse' && style.display !== 'none';
+  };
+  const usable = element => visible(element) && !element.disabled && !element.readOnly;
+  const base = {path, login_verified:false, service_verified:finance, ...(finance ? {service_host:'cwzh.ustc.edu.cn'} : {})};
+  const inputs = [...document.querySelectorAll('input')];
+  const challenge = inputs.some(e => visible(e) && (e.autocomplete === 'one-time-code' ||
+    /captcha|otp|sms|verification|验证码/i.test([e.name,e.id,e.placeholder].join(' '))));
+  if (challenge || [...document.querySelectorAll('.captcha,.geetest_panel,[id*=captcha],[id*=Captcha]')].some(visible))
+    return {...base, state:'challenge_required'};
+  if ([...document.querySelectorAll('[role=alert],.error,.error-message,.alert-danger')].some(e => visible(e) && e.textContent.trim()))
+    return {...base, state:'login_error', login_error_present:true};
+  const user = document.getElementById('nameInput');
+  const passwords = [...document.querySelectorAll('input[type=password]')].filter(visible);
+  const button = document.getElementById('submitBtn');
+  const usernameControl = usable(user), passwordControl = passwords.length === 1 && usable(passwords[0]);
+  const controls = usernameControl && passwordControl && visible(button);
+  const modal = [...document.querySelectorAll('dialog[open],[role=dialog][aria-modal=true]')].find(visible);
+  if (modal && !modal.contains(button)) return {...base,state:'owner_interaction_required'};
+  const result = {...base, state:controls ? 'login_required' : 'login_controls_not_ready',
+    username_control_ready:usernameControl, password_control_ready:passwordControl, controls_ready:controls,
+    username_ready:usernameControl && !!user.value, password_ready:passwordControl && !!passwords[0].value,
+    login_enabled:visible(button) && !button.disabled && button.getAttribute?.('aria-disabled') !== 'true'};
+  if (!finance || !controls) return result;
+  // The official page may use a JavaScript button or a native form. An explicit submit target must stay on this CAS request.
+  const forms = new Set([user.form,passwords[0].form,button.form].filter(Boolean));
+  if (forms.size > 1) return {...result,state:'login_controls_not_ready',controls_ready:false};
+  const targets = [...forms].map(form => form.action).filter(Boolean);
+  if (button.hasAttribute?.('formaction')) targets.push(button.formAction);
+  for (const target of targets) {
+    let action;
+    try { action = new URL(target, url.href); } catch (_) { return {...base,state:'wrong_login_service'}; }
+    const services = action.searchParams.getAll('service');
+    if (action.origin !== url.origin || normalPath(action.pathname) !== '/cas/login' || action.username || action.password ||
+        services.length > 1 || (services.length === 1 && services[0] !== url.searchParams.get('service')))
+      return {...base,state:'wrong_login_service'};
+  }
+  return result;
+};
+  const stopped = state => ({state, login_submitted:false});
+  const first = inspect('finance');
+  if (first.state !== 'login_required') return stopped(first.state);
+  const url = location.href, originalDocument = document;
+  const user = document.getElementById('nameInput'), button = document.getElementById('submitBtn');
+  const visiblePasswords = () => [...document.querySelectorAll('input[type=password]')].filter(e => e.getClientRects().length &&
+    (typeof getComputedStyle !== 'function' || !['hidden','collapse'].includes(getComputedStyle(e).visibility)));
+  const passwordBox = visiblePasswords()[0];
+  const form = button.form, formAction = form?.action;
+  const submitted = () => ({state:'login_submitted',login_submitted:true});
+  if (globalThis.__ustcCasLoginClicked || globalThis.__ustcCasHttpSubmitted) return submitted();
+  let username, password;
+  if (mode === 'memory') {
+    if (!identity || memoryUser !== identity || (user.value && user.value !== identity)) return stopped('identity_mismatch');
+    if (passwordBox.value && passwordBox.value !== memoryPassword) return stopped('credential_required');
+    username = memoryUser; password = memoryPassword;
+  } else if (mode === 'autofill' && /^[a-f0-9]{64}$/.test(identity)) {
+    username = user.value; password = passwordBox.value;
+    if (!username || !password) return stopped('credential_required');
+    if (!globalThis.crypto?.subtle) return stopped('native_error');
+    const bytes = await globalThis.crypto.subtle.digest('SHA-256',new TextEncoder().encode(username));
+    const digest = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2,'0')).join('');
+    if (digest !== identity) return stopped('identity_mismatch');
+  } else {
+    return stopped('identity_mismatch');
+  }
+  if (!password || password.length > 8192) return stopped('credential_required');
+
+  // Re-read the trusted service and the exact controls after each event: site code can replace either field or ask for MFA.
+  function verify(requireUser, requirePassword) {
+    if (document !== originalDocument || location.href !== url) return 'wrong_login_page';
+    const now = inspect('finance');
+    if (now.state !== 'login_required') return now.state;
+    if (document.getElementById('nameInput') !== user || document.getElementById('submitBtn') !== button ||
+        visiblePasswords()[0] !== passwordBox ||
+        button.form !== form || form?.action !== formAction) return 'login_controls_not_ready';
+    if ((requireUser || user.value) && user.value !== username) return 'identity_mismatch';
+    if ((requirePassword || passwordBox.value) && passwordBox.value !== password) return 'credential_required';
+    return null;
+  }
+  const hydrated = mode === 'autofill';
+  let issue = verify(hydrated, hydrated);
+  if (issue) return stopped(issue);
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.set;
+  if (!setValue) return stopped('login_controls_not_ready');
+  // Let the school's own form handle validation, encryption, challenges and the final navigation.
+  for (const [field,value] of [[user,username],[passwordBox,password]]) {
+    setValue.call(field,value);
+    for (const kind of ['input','change']) {
+      field.dispatchEvent(new Event(kind,{bubbles:true,composed:true}));
+      await Promise.resolve();
+      issue = verify(true, field === passwordBox || hydrated);
+      if (issue) return stopped(issue);
+    }
+  }
+  for (let turn = 0; turn < 32; turn++) {
+    issue = verify(true,true);
+    if (issue) return stopped(issue);
+    if (!button.disabled && button.getAttribute?.('aria-disabled') !== 'true') {
+      if (globalThis.__ustcCasLoginClicked) return submitted();
+      globalThis.__ustcCasLoginClicked = true;
+      button.click();
+      return submitted();
+    }
+    await new Promise(resolve => setTimeout(resolve,50));
+  }
+  return stopped('login_controls_not_ready');
+}
+// END GENERATED USTC CAS
+
 async function casLogin(args) {
   if (SYNTHETIC) throw new Error('synthetic_operation_disabled');
   if (typeof args.username !== 'string' || args.username !== args.expected_username || typeof args.password !== 'string' || !args.password || args.password.length > 8192) throw new Error('invalid_auth_request');
@@ -206,73 +429,7 @@ async function casLogin(args) {
   const u = new URL(tab.url);
   if (u.origin !== 'https://id.ustc.edu.cn' || u.pathname.replace(/;jsessionid=[^/]+/ig, '') !== '/cas/login') return {state: 'wrong_login_page', login_submitted: false};
   const values = await chrome.scripting.executeScript({target: {tabId: tab.id}, world: 'MAIN',
-    func: async (username, password, expectedUsername) => {
-      const stopped = state => ({state, login_submitted: false});
-      const url = new URL(location.href);
-      const normalPath = value => value.replace(/;jsessionid=[^/]+/ig, '');
-      if (url.origin !== 'https://id.ustc.edu.cn' || normalPath(url.pathname) !== '/cas/login') return stopped('wrong_login_page');
-      let service;
-      try { service = new URL(url.searchParams.get('service')); } catch (_) { return stopped('wrong_login_service'); }
-      if (!['https://cwzh.ustc.edu.cn', 'http://cwzh.ustc.edu.cn'].includes(service.origin) ||
-          !['/WFManager/home2.jsp', '/YBX/main.jsp'].includes(normalPath(service.pathname)) || service.username || service.password) return stopped('wrong_login_service');
-      const visible = element => !!element?.getClientRects().length;
-      const originalDocument = document;
-      const guard = () => {
-        if (document !== originalDocument || location.href !== url.href) return 'wrong_login_page';
-        let current;
-        try { current = new URL(new URL(location.href).searchParams.get('service')); } catch (_) { return 'wrong_login_service'; }
-        if (current.href !== service.href) return 'wrong_login_service';
-        const challenge = [...document.querySelectorAll('input')].some(e => visible(e) && /captcha|otp|sms|verification|验证码/i.test(e.name+' '+e.id+' '+e.placeholder));
-        if (challenge || [...document.querySelectorAll('.captcha,.geetest_panel,[id*=captcha],[id*=Captcha]')].some(visible)) return 'challenge_required';
-        if ([...document.querySelectorAll('[role=alert],.error,.error-message,.alert-danger')].some(e => visible(e) && e.textContent.trim())) return 'login_error';
-        return null;
-      };
-      const initialGuard = guard();
-      if (initialGuard) return stopped(initialGuard);
-      const user = document.getElementById('nameInput');
-      const passwords = [...document.querySelectorAll('input[type=password]')].filter(visible);
-      const button = document.getElementById('submitBtn');
-      if (!visible(user) || passwords.length !== 1 || !visible(button)) return stopped('login_controls_not_ready');
-      if (username !== expectedUsername || (user.value && user.value !== username)) return stopped('identity_mismatch');
-      // 官方CAS的UsernamePassword接口：AES/ECB/PKCS7后直接POST，不触发登录按钮或表单事件。
-      const nativeForm = document.getElementById('normalLoginForm');
-      const keyElement = document.getElementById('login-croypto');
-      if (!nativeForm || !keyElement || !globalThis.CryptoJS?.AES) return stopped('login_controls_not_ready');
-      let action; try { action = new URL(nativeForm.action, url.href); } catch (_) { return stopped('wrong_login_service'); }
-      if (action.origin !== url.origin || normalPath(action.pathname) !== '/cas/login' ||
-          action.searchParams.has('service') && action.searchParams.get('service') !== url.searchParams.get('service') || nativeForm.method.toLowerCase() !== 'post')
-        return stopped('wrong_login_service');
-      const hidden = name => [...nativeForm.elements].filter(e => e.name === name && e.type === 'hidden');
-      const fields = {};
-      for (const name of ['type', '_eventId', 'geolocation', 'execution', 'captcha_code']) {
-        const matches = hidden(name);
-        if (matches.length !== 1) return stopped('login_controls_not_ready');
-        fields[name] = matches[0].value;
-      }
-      if (fields.type !== 'UsernamePassword' || fields._eventId !== 'submit' || !fields.execution || fields.captcha_code)
-        return stopped(fields.captcha_code ? 'challenge_required' : 'login_controls_not_ready');
-      const keyText = keyElement.textContent.trim(), crypto = globalThis.CryptoJS;
-      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(keyText)) return stopped('login_controls_not_ready');
-      const key = crypto.enc.Base64.parse(keyText);
-      if (![16, 24, 32].includes(key.sigBytes)) return stopped('login_controls_not_ready');
-      const encrypted = crypto.AES.encrypt(password, key, {mode: crypto.mode.ECB, padding: crypto.pad.Pkcs7}).toString();
-      const issue = guard();
-      if (issue) return stopped(issue);
-      if (document.getElementById('normalLoginForm') !== nativeForm || document.getElementById('login-croypto') !== keyElement ||
-          keyElement.textContent.trim() !== keyText || document.getElementById('nameInput') !== user ||
-          user.value && user.value !== expectedUsername || Object.entries(fields).some(([name, value]) => hidden(name).length !== 1 || hidden(name)[0].value !== value))
-        return stopped('login_controls_not_ready');
-      if (globalThis.__ustcCasHttpSubmitted) return {state: 'login_submitted', login_submitted: true};
-      const form = document.createElement('form');
-      form.method = 'POST'; form.action = action.href; form.style.display = 'none';
-      for (const [name, value] of Object.entries({...fields, username, password: encrypted, croypto: keyText})) {
-        const field = document.createElement('input'); field.type = 'hidden'; field.name = name; field.value = value; form.appendChild(field);
-      }
-      document.body.appendChild(form);
-      globalThis.__ustcCasHttpSubmitted = true;
-      HTMLFormElement.prototype.submit.call(form);
-      return {state: 'login_submitted', login_submitted: true};
-    }, args: [args.username, args.password, args.expected_username]});
+    func: submitUstcCas, args: ['memory',args.expected_username,args.username,args.password]});
   if (values.length !== 1 || typeof values[0].result?.state !== 'string') throw new Error('invalid_native_response');
   return values[0].result;
 }
@@ -306,6 +463,7 @@ async function dispatch(message) {
   const args = message.arguments || {};
   if (args.expected_epoch !== undefined && args.expected_epoch !== message.epoch) throw new Error('tab_namespace_mismatch');
   if (message.operation === 'inventory') return inventory();
+  if (message.operation === 'tidy-close-tab') return tidyCloseTab(args);
   if (message.operation === 'create-finance-window') {
     if(SYNTHETIC)throw Error('synthetic_operation_disabled');
     if(Object.keys(args).some(k=>k!=='expected_epoch'))throw Error('invalid_create');
@@ -318,6 +476,7 @@ async function dispatch(message) {
     return{window_id:String(created.id),tab_id:String(tabs[0].id),window_created:true,window_focus_requested:false,existing_windows:before.map(w=>String(w.id))};
   }
   if (message.operation === 'evaluate') return evaluate(args);
+  if (message.operation === 'portal-access') return portalAccess(args);
   if (message.operation === 'wake-finance-tab') return wakeFinanceTab(args);
   if (message.operation === 'relocate-finance-tab') return relocateFinanceTab(args);
   if (message.operation === 'show-verification') return showVerification(args);

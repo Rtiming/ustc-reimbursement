@@ -13,13 +13,16 @@ def command(service,request,folder):
     from finance_http import source
     p=request['parameters'];bundle,paths=service.resolve(request['case_id']);case=read(paths['case']);form=read(paths['form']);action=p['action']
     actions={'remuneration-inspect':'inspect','remuneration-lookup-person':'lookup','remuneration-add-person':'add-person','remuneration-create-claim':'create-claim','remuneration-save':'save','remuneration-readback':'readback','remuneration-recover':'recover'}
-    if action not in actions or request['execute']!=(actions[action]in {'add-person','create-claim','save'})or set(p)-{'action','tab_id','expected_userid','student_id','job_id','artifact_id'}:raise ValueError('未知劳务原生动作或execute不符')
+    if action not in actions or request['execute']!=(actions[action]in {'add-person','create-claim','save'})or set(p)-{'action','tab_id','expected_userid','student_id','job_id','artifact_id','repair'}:raise ValueError('未知劳务原生动作或execute不符')
+    repair=p.get('repair')is True
+    if 'repair'in p and(type(p['repair'])is not bool or actions[action]not in {'lookup','add-person'}or not form.get('serial')or not p.get('student_id')):raise ValueError('金额修复只用于已建草稿中同一核定人员的查询/添加')
     who=p.get('expected_userid');tab=p.get('tab_id');student=p.get('student_id')
     if not re.fullmatch(r'[A-Za-z0-9]{2,40}',str(who))or not re.fullmatch(r'\d+',str(tab))or form.get('expected_userid')not in {None,'',who}:raise ValueError('须本案明确本人及标签')
     if actions[action]in {'lookup','add-person'}and not student:raise ValueError('查询/添加须材料中学号')
     if request['execute']and form.get('review',{}).get('workflow_started'):raise ValueError('已有薪酬审批流程，不重复改动原单')
     c={'schema':SCHEMA,'case_id':request['case_id'],'serial':form.get('serial')or'','expected_userid':who,'tab_id':tab,'action':actions[action],'student_id':student,'bundle':str(bundle),'execute':request['execute'],'request_id':request['request_id'],
        'case':ref(paths['case']),'form':ref(paths['form']),'activity':activity_context(case,student),'remuneration_contract':read(ROOT/'data/finance_remuneration_contract.json')}
+    if repair:c['repair_student_id']=student
     if actions[action]=='recover':
         old=service.job_folder(request['case_id'],p.get('job_id'));prior=read(old/'native-remuneration-input.json')
         if any(prior.get(k)!=c[k]for k in ['case_id','expected_userid','tab_id','case','form']):raise ValueError('原薪酬恢复身份不同')
@@ -27,13 +30,13 @@ def command(service,request,folder):
     if request['execute']:
         receipt,body,_=service._typed_case_artifact(request['case_id'],p.get('job_id'),p.get('artifact_id'),'access',['remuneration-lookup-person']if c['action']=='add-person'else['remuneration-inspect'])
         prior=read(service.job_folder(request['case_id'],p['job_id'])/'native-remuneration-input.json')
-        if any(prior.get(k)!=c[k]for k in ['case_id','serial','expected_userid','tab_id','case','form','activity','student_id']):raise ValueError('劳务写入须本项同人完整原生来源')
-        prepare(c,body);c['source']=ref(receipt)
-        if c['action']=='create-claim'and c['serial']:raise ValueError('已有单号，不重复建薪酬单')
+        if any(prior.get(k)!=c[k]for k in ['case_id','serial','expected_userid','tab_id','case','form','activity','student_id'])or prior.get('repair_student_id')!=c.get('repair_student_id'):raise ValueError('劳务写入须本项同人完整原生来源')
+        prepared=prepare(c,body);c['source']=ref(receipt)
     elif c['action']=='readback':
         receipt,_,_=service._typed_case_artifact(request['case_id'],p.get('job_id'),p.get('artifact_id'),'access',['remuneration-add-person','remuneration-create-claim','remuneration-save'])
         old=service.job_folder(request['case_id'],p['job_id']);c['readback_proof']={'input':ref(old/'native-remuneration-input.json'),'prepare':ref(old/'native-remuneration-prepare.json'),'receipt':ref(receipt)}
-        original=checked(c['readback_proof']['input']);c['student_id']=original.get('student_id');c['activity']=original['activity'];c['serial']=saved_serial(c['readback_proof'])
+        original=checked(c['readback_proof']['input']);c['student_id']=original.get('student_id');c['activity']=original['activity'];c['serial']=saved_serial(c['readback_proof']);c['remuneration_contract']=original['remuneration_contract']
+        if original.get('repair_student_id'):c['repair_student_id']=original['repair_student_id']
     # An independent read of a pending write must use that write's frozen adapter,
     # even when an unrelated HTTP module changed after dispatch.
     adapter=folder/'native-remuneration-adapter.js';code=checked_text(original['adapter']) if c['action']=='readback' else source('remuneration')
@@ -84,7 +87,7 @@ def run(input_path,output,recover=False):
     from operator_support import bundle
     from reimburse import begin_write
     c=read(input_path);case=checked(c['case']);checked(c['form']);code=checked_text(c['adapter'])
-    if c.get('schema')!=SCHEMA or c['activity']!=activity_context(case,c.get('student_id'))or c['remuneration_contract']!=read(ROOT/'data/finance_remuneration_contract.json'):raise ValueError('劳务材料或固定合同漂移')
+    if c.get('schema')!=SCHEMA or c['activity']!=activity_context(case,c.get('student_id'))or not recover and c['action']!='readback' and c['remuneration_contract']!=read(ROOT/'data/finance_remuneration_contract.json'):raise ValueError('劳务材料或固定合同漂移')
     _,paths=bundle(c['bundle']);output=Path(output)
     if recover:
         from edge_runtime import read_marker,browser_lock
@@ -93,7 +96,8 @@ def run(input_path,output,recover=False):
         pending=read(paths['state'].parent/'pending_write.json');v=pending.get('verification',{})
         if v.get('schema')!=SCHEMA or v.get('input')!=ref(input_path):raise ValueError('只恢复原薪酬意图')
         p=prepare(c,checked(v['prepare']));old=read(v['save_receipt'])
-        if sha(old['script'])!=old.get('source_sha256')or Path(old['script']).read_text()!=script(c,'reimbursementRemunerationSave',{'pending_registered':True,'expected_plan':p}):raise ValueError('原薪酬源码漂移')
+        from finance_frozen_recovery import original_script
+        original_script(old,script(c,'reimbursementRemunerationSave',{'pending_registered':True,'expected_plan':p}),error='原薪酬源码漂移')
         if old.get('phase')=='script_completed':saved=old
         else:
             if old.get('phase')in {'not_dispatched','intent_prepared'}or not re.fullmatch(r'reimbursement-result-[a-f0-9]{32}',str(old.get('result_marker',''))):raise ValueError('原薪酬未派发或缺marker')
@@ -125,6 +129,28 @@ def person_bank_matches(row,card):
     return(bool(re.fullmatch(r'\d{4}\*{4}\d{4}',actual))and bool(re.fullmatch(r'\d{6}\*{4}\d{4}',expected))
            and actual[:4]==expected[:4]and actual[-4:]==expected[-4:]and row.get('t.cardno_show')==actual
            and bool(re.fullmatch(r'\d{12}/.+',branch))and row.get('t.hq_branchname')==branch.split('/',1)[1])
+
+# 学校接受“添加”但较晚的独立完整清单中没有该人：只在其他人员逐字段不变、
+# 基本信息仅有本次添加同时设置的活动字段变化时，登记为未入清单。重复添加的风险由
+# 建单时学校“正确发放记录共N条、合计”须等于本项核定人数与总额的检查兜底。
+ACTIVITY_SETUP_FIELDS={'dd.state_ybx','dd.state','dd.abst','dd.ff_startdate','dd.ff_enddate','dd.hastax','dd.ff_months','dd.ffcycle','dd.resultinfo','dd.reminder'}
+
+
+def accepted_add_absent(c,p,r,body):
+    guard=(body.get('ok')is False and body.get('state')=='unknown_original_remuneration_recovery_required'
+           and str(body.get('error','')).startswith('REMUNERATION_API_BATCH_COUNT_MISMATCH:'))
+    if(c.get('action')!='add-person'or c.get('serial')or not(body.get('ok')is True and body.get('state')=='saved_independent_readback_required'or guard)
+       or body.get('operation')!='add-person'
+       or body.get('steps')not in (['添加'],['window_load_reset','添加'])or body.get('creation_procedure_dispatched')is not False):return False
+    before={row['t.unino']:row for row in p['rows']};after={row['t.unino']:row for row in r['rows']}
+    if c['student_id']in after or before!=after or len(after)!=len(r['rows'])or r.get('bill')!=p.get('bill'):return False
+    if set(r['original'])!=set(p['original']):return False
+    changed={k for k,v in p['original'].items()if r['original'][k]!=v}
+    if not changed<=ACTIVITY_SETUP_FIELDS:return False
+    if not changed:return True
+    expected={'dd.state_ybx':'学生人员一般薪酬','dd.state':'学生','dd.abst':'学生其他劳务','dd.ff_startdate':c['activity']['period_start'],'dd.ff_enddate':c['activity']['period_end'],'dd.hastax':'T'}
+    return all(str(r['original'].get(k,'')).strip()==v for k,v in expected.items())
+
 
 def verify_ack(previous,envelope,outcome,*,allow_create=False,frozen_sources=None):
     from decimal import Decimal
@@ -158,6 +184,9 @@ def verify_ack(previous,envelope,outcome,*,allow_create=False,frozen_sources=Non
                             or body.get('error')=='REMUNERATION_API_PERSON_VISIBLE_GROUPS_MISSING' and body.get('steps')==['native_setup'])
         if(rejected_create_check(c,body)and r['rows']==p['rows']and r['original']==p['original']and r.get('bill')==p.get('bill')and all(row.get('t.serial_no')==''for row in r['rows'])):
             return {'schema':SCHEMA,'operation':c['action'],'serial':'','people':len(r['rows']),'independent_http_readback':True,'outcome':'not_applied','original_create_not_dispatched':True}
+        if accepted_add_absent(c,p,r,body):
+            return {'schema':SCHEMA,'operation':c['action'],'serial':serial,'people':len(r['rows']),
+                    'independent_http_readback':True,'outcome':'not_applied','accepted_add_not_in_independent_list':True}
         if(c['action']!='add-person' or c.get('serial') or body.get('ok')is not False
            or not before_person_save
            or r['rows']!=p['rows'] or r['original']!=p['original'] or r.get('bill')!=p.get('bill')):
@@ -166,10 +195,14 @@ def verify_ack(previous,envelope,outcome,*,allow_create=False,frozen_sources=Non
                 'independent_http_readback':True,'outcome':'not_applied','original_event_failed_before_person_save':True}
     old={row['t.unino']:row for row in p['rows']};rows={row['t.unino']:row for row in r['rows']}
     if len(rows)!=len(r['rows']):raise ValueError('薪酬重复人员')
-    expected=set(old)|({c['student_id']}if c['action']=='add-person'else set())
+    repair=c.get('repair_student_id')
+    expected=set(old)|({c['student_id']}if c['action']=='add-person'and not repair else set())
     if set(rows)!=expected:raise ValueError('薪酬完整人员集合不符')
     for key,row in old.items():
-        compare={k:v for k,v in row.items()if c['action']!='create-claim'or k not in {'t.serial_no','t.pno','t.btns'}}
+        if repair and key==repair:continue
+        # 学校在添加/修复时可能整批重编批号与序号；人员、金额、银行和税务字段仍逐项核对。
+        renumbered={'t.serial_no','t.pno','t.btns'}if c['action']=='create-claim'else{'t.pno','t.seq','t.ORD','t.btns'}if repair else set()
+        compare={k:v for k,v in row.items()if k not in renumbered}
         if any(rows[key][k]!=v for k,v in compare.items()):raise ValueError('薪酬其他人员/金额/银行/税务字段变化')
     if c['action']=='add-person':
         row=rows[c['student_id']]

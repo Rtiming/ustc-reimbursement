@@ -17,7 +17,10 @@ function reimbursementExpandFormRows(form,rows){
 async function reimbursementBusinessApi(c) {
   'use strict';
   const requests = [], started = performance.now();
+  const paymentBindingInterval=c.payment_binding_interval_ms??0;
+  if(![0,200,1000,2000].includes(paymentBindingInterval))throw Error('BUSINESS_API_READ_INTERVAL');
   const http = createReimbursementHttp(c.expected_userid, {prefix: 'BUSINESS_API', requests,
+    readRecoveryAttempts:c.read_recovery_attempts??0,readRecoveryDelay:c.payment_binding_interval_ms??0,
     // 完整清单包含总数聚合和分页；与单号查询使用不同的固定预算。
     timeout: ['bills-list','approvals-list','approval-history'].includes(c.action)?30000:15000, allowed: ['definition', 'gridDefinition', 'query', 'binding']});
   const {post} = http;
@@ -26,7 +29,7 @@ async function reimbursementBusinessApi(c) {
   const {data: context, set} = http.contextCopy();
   const {decode, moneyCents, formRows} = ReimbursementHttpValues;
   async function readSections(contracts) {
-    const definitions = new Map(), sections = [];
+    const definitions = new Map(), sections = [];let bindingCount=0;
     for (const contract of contracts) {
       if (!definitions.has(contract.winno)) definitions.set(contract.winno, await definition(contract.winno));
       const found = definitions.get(contract.winno).funcs.filter(f => String(f.funcno) === contract.funcno);
@@ -43,6 +46,8 @@ async function reimbursementBusinessApi(c) {
           if (typeof value !== 'string' || !value || value.includes('$$') || value.includes('::')) throw Error('BUSINESS_API_BINDING_VALUE');
           return field + '::' + value;
         }).join('$$');
+        // 完整支付含14个绑定；限制连续读取的密度，不删栏、不重发未知请求。
+        if(c.domain==='payments'&&bindingCount++&&paymentBindingInterval)await new Promise(resolve=>setTimeout(resolve,paymentBindingInterval));
         const data = reimbursementExpandFormRows(native,formRows(await post('common_bindSQLDataBackend.action', {sqlid: sql.slice(1), cvstr, projid: 'WF_YBX'}, 'text')));
         const defaulted = new Set();
         if (contract.emptyDefaults) {
@@ -53,7 +58,12 @@ async function reimbursementBusinessApi(c) {
       } else {
         if (native.tablenames !== contract.tablenames || native.needcount !== contract.needcount || !!native.treeGrid !== contract.treeGrid || JSON.stringify(native.colModel?.map(v => v.name)) !== JSON.stringify(contract.columns))
           throw Error('BUSINESS_API_GRID_DEFINITION_CHANGED');
+        if (contract.pageSize && (native.rowNum !== String(contract.pageSize) ||
+            native.sortname !== contract.sortname || native.sortorder !== '' ||
+            native.joinconditions !== contract.joinconditions || native.prjfields !== contract.columns.join(',')))
+          throw Error('BUSINESS_API_PAGED_GRID_DEFINITION_CHANGED');
         const no = contract.funcno, data = []; let records = null, pages = 1;
+        const pageSize = contract.pageSize ?? 100;
         let wireColumns = contract.wireColumns || contract.columns;
         if (contract.wireColumns && (native.prjfields !== wireColumns.join(',') || JSON.stringify(wireColumns.slice(0, contract.columns.length)) !== JSON.stringify(contract.columns)))
           throw Error('BUSINESS_API_TREE_COLUMNS_CHANGED');
@@ -67,17 +77,19 @@ async function reimbursementBusinessApi(c) {
           wireColumns = contract.queryColumns;
         }
         // 53原生默认排序为空；按唯一GUID排序，避免跨页遇到同日期票据时重复或漏行。
-        const sortField = no === '53' ? 't.tk_guid' : '';
-        if (sortField && !wireColumns.includes(sortField)) throw Error('BUSINESS_API_POOL_SORT_CONTRACT');
+        const poolSort = no === '53' ? 't.tk_guid' : '';
+        if (poolSort && !wireColumns.includes(poolSort)) throw Error('BUSINESS_API_POOL_SORT_CONTRACT');
         set(no + '-COND', ''); set(no + '-CONDOBJ', []); set(no + '-CURRPAGE', 1);
         for (let page = 1; page <= pages; page++) {
           let reply = await post('commonQuery_doQuery.action?funcno=' + no + '&projid=WF_YBX' + (contract.needcount ? '&needcount=true' : ''), {
-            _search: false, nd: Date.now(), page, rows: contract.needcount ? '100' : '10000', sidx: sortField, sord: sortField ? 'asc' : '', userData: JSON.stringify(context), itemArr: '', sectionArr: ''});
+            _search: false, nd: Date.now(), page, rows: contract.needcount ? String(pageSize) : '10000',
+            sidx: contract.sortname ?? poolSort, sord: poolSort ? 'asc' : '',
+            userData: JSON.stringify(context), itemArr: '', sectionArr: ''});
           if(!contract.needcount && Array.isArray(reply)) reply={page:1,total:1,rows:reply};
           const n = Number(reply?.records), p = Number(reply?.total);
-          if (contract.needcount && (!Number.isSafeInteger(n) || n < 0 || n > 5000 || !Number.isSafeInteger(p) || p !== Math.ceil(n / 100) ||
+          if (contract.needcount && (!Number.isSafeInteger(n) || n < 0 || n > 5000 || !Number.isSafeInteger(p) || p !== Math.ceil(n / pageSize) ||
               !(Number(reply.page) === page || n === 0 && Number(reply.page) === 0) || !Array.isArray(reply.rows) ||
-              reply.rows.length !== Math.min(100, Math.max(0, n - (page - 1) * 100)) || records !== null && (n !== records || p !== pages)))
+              reply.rows.length !== Math.min(pageSize, Math.max(0, n - (page - 1) * pageSize)) || records !== null && (n !== records || p !== pages)))
             throw Error('BUSINESS_API_SECTION_INCOMPLETE:' + JSON.stringify({funcno: no, records: reply?.records, total: reply?.total, page: reply?.page, rows: Array.isArray(reply?.rows) ? reply.rows.length : null}));
           if (!contract.needcount && (!Array.isArray(reply?.rows) || reply.rows.length >= 10000 || ![0, 1].includes(Number(reply.page)) || ![0, 1].includes(p)))
             throw Error('BUSINESS_API_UNPAGED_LIMIT');
@@ -103,7 +115,7 @@ async function reimbursementBusinessApi(c) {
       observed_at: new Date().toISOString(), elapsed_ms: Math.round(performance.now() - started), ...value};
   }
   // 开发检查只读取现有实现明确引用的窗口定义，不接受URL、过程或任意窗口号。
-  const domains = {bills: ['70', '351', '1421'], details: ['69'], basic: ['43'], funding: ['170','272'],
+  const domains = {bills: ['70', '351', '1421'], details: ['69'], circulation: ['70', '229'], basic: ['43'], funding: ['170','272'],
     payments: ['13', '56', '584'], categories: ['213', '216', '282', '276', '1437'], submission: ['41', '76', '512', '1166', '1160', '74', '373'], approval: ['74', '75', '76', '373', '2075'],
     invoices: ['33', '60'], recognition: ['79'], invoice_edit: ['1230', '938', '288', '325', '122', '1492', '944'], remuneration: ['198', '199'],
     notes: ['54'], pre_review: ['1099'], used_invoices: ['386'], invoice_allocations:['276'], travel:['122','1492','128','944','353']};
@@ -122,6 +134,10 @@ async function reimbursementBusinessApi(c) {
       catch (error) {definitions.push({winno, error: String(error.message)}); break;}
     }
     return result({domain: c.domain, complete: definitions.length === domains[c.domain].length && definitions.every(d => d.definition),
+      ...(c.domain==='funding'?{native_funding_button_context_sources:Object.fromEntries([['fn',window.jQuery.fn],['page',window.jQuery.page],['B',window.jQuery.B],['button',window.jQuery.button],['button_fn',window.jQuery.button?.fn],['C',window.jQuery.C]].filter(([,owner])=>owner).flatMap(([label,owner])=>Object.getOwnPropertyNames(owner).flatMap(name=>{const fn=Object.getOwnPropertyDescriptor(owner,name)?.value;if(typeof fn!=='function')return[];const source=String(fn);return /currWin|currFunc|currBtn/.test(source)?[[label+'.'+name,source]]:[]})))}:{}),
+      ...(c.domain==='funding'?{native_funding_dialog_buttons:Object.fromEntries(Object.entries(window.dialogArr?.['多项目推荐报错']||{}).filter(([,value])=>typeof value==='function').map(([name,value])=>[name,String(value)]))}:{}),
+      ...(c.domain==='funding'?{native_funding_context_fields:{setValue:String(window.jQuery.C?.setValue||''),setData:String(window.jQuery.UC?.setData||''),summary:String(window.jQuery.UC?.summary||''),checksum:String(window.jQuery.UC?.checksum||''),bindData:String(window.jQuery.UC?.bindData||''),callProc:String(window.jQuery.callProc||''),checksum_valid:window.jQuery.UC?.checksum?.(),binding_keys:Object.keys(window.jQuery.UC.userData).filter(k=>/DIALOG|61-(SERIALNO|MAIN_BXAMT|ISMULTI_PROJ|IS_PROJ_OTHER)$/.test(k)).map(k=>({key:k,value:window.jQuery.UC.userData[k]}))}}:{}),
+      ...(c.domain==='funding'?{native_funding_dialog_sources:Object.fromEntries([['jquery',window.jQuery],['context',window.jQuery.C],['page',window.jQuery.page],['button',window.jQuery.page?.btn],['custom',window.jQuery.customWin],['msgbox',window.jQuery.msgbox],['window',window]].filter(([,owner])=>owner).flatMap(([label,owner])=>Object.getOwnPropertyNames(owner).flatMap(name=>{const value=Object.getOwnPropertyDescriptor(owner,name)?.value;if(typeof value!=='function')return[];const code=String(value);return /FUNCUUID|dialogbutton|afterjs|callFunc|dialogmsg/.test(code)?[[label+'.'+name,code]]:[]})))}:{}),
       ...(c.domain==='approval'?{native_approval_policy:Object.fromEntries(['0-is_argee_default','0-LC_AGREE_BTN_NAME','0-LC_REJECT_BTN_NAME','0-MANUAL_NODE','0-is_jbrfzrbmfzr','0-NEED_SP_YZM'].map(key=>[key,window.jQuery.UC.bindData('#'+key+'#')??null])),native_approval_entry_sources:Object.fromEntries(['before_dsp_approval','after_dsp_approval','after_lc_agree','after_lc_reject','getLcSignModel'].map(name=>[name,typeof window[name]==='function'?String(window[name]):null])),native_batch_serializer:String(window.jQuery.grid?.fn?.getRowsDataEx||''),native_approval_button_hooks:definitions.flatMap(d=>(d.definition?.wins||[]).flatMap(w=>(w.func_btns||[]).map(b=>({winno:w.winno,guid:b.btnguid,before_type:typeof b.beforeclick,before:String(b.beforeclick||''),after_type:typeof b.afterclick,after:String(b.afterclick||'')})))),native_approval_scripts:[...document.scripts].map(s=>s.src).filter(u=>u&&new URL(u).origin===location.origin).map(u=>new URL(u).pathname),native_engine_members:Object.fromEntries(['page','button','grid','W'].map(k=>[k,Object.getOwnPropertyNames(window.jQuery[k]||{}).map(n=>({name:n,type:typeof window.jQuery[k][n]}))])),native_approval_sources:Object.fromEntries([['query',window.jQuery.Q],['query_fn',window.jQuery.Q?.fn],['grid_fn',window.jQuery.grid?.fn],['button',window.jQuery.button],['page',window.jQuery.page],['page_button',window.jQuery.page?.btn],['context',window.jQuery.UC],['window',window]].filter(([,o])=>o).flatMap(([owner,o])=>Object.getOwnPropertyNames(o).flatMap(name=>{const fn=Object.getOwnPropertyDescriptor(o,name)?.value;if(typeof fn!=='function')return[];const source=String(fn);return /MultiRows|MultiCount|MULTIROWS|MULTICOUNT|yzm_|before_sp_yzm|generateCmd|beforeclick|afterclick|after_dsp_batchAudit|loadDefinition|loadFunc|loadScript|2319|373/.test(name+' '+source)?[[owner+'.'+name,source]]:[];})))}:{}),
       ...(c.domain==='submission'?{native_handoff_surface:{page:String(window.jQuery.page?.currPage||''),editable_controls:[...document.querySelectorAll('input,select,textarea')].filter(e=>e.getClientRects().length&&!e.disabled&&!e.readOnly&&e.type!=='hidden').map(e=>({id:e.id,tag:e.tagName,type:e.type,form:e.closest('form')?.id||'',pager:e.closest('.ui-pg-table')?.className||''}))}}:{}),
       ...(c.domain==='submission'?{native_workflow_sources:Object.fromEntries([['jquery',window.jQuery],...['page','UC','C','F','Q','B','WF','wf','button'].map(k=>[k,window.jQuery[k]]),['window',window]].filter(([,o])=>o).flatMap(([owner,o])=>Object.getOwnPropertyNames(o).flatMap(name=>{const fn=Object.getOwnPropertyDescriptor(o,name)?.value;if(typeof fn!=='function')return[];const s=String(fn);return /wfSecretaryRoleGuid|commonUpdate_responseButtonEvent|wfAct|wfvarstr|batch.*approval|approval.*batch/i.test(s)?[[owner+'.'+name,s]]:[];})))}:{}),
@@ -129,27 +145,19 @@ async function reimbursementBusinessApi(c) {
       ...(c.domain==='submission'?{native_active_applicant_buttons:Object.values(window.jQuery.page?.list||{}).flatMap(p=>(p.wins||[]).filter(w=>String(w.winno)==='76').flatMap(w=>w.func_btns||[])).filter(b=>b.caption==='同意').map(b=>({beforeclick:String(b.beforeclick||''),afterclick:String(b.afterclick||'')}))}:{}),
       ...(c.domain==='submission'?{native_applicant_checks:Object.fromEntries(['before_lc_agree','before_sp_yzm'].map(name=>[name,typeof window[name]==='function'?String(window[name]):null])),native_verification_sources:Object.fromEntries(['yzm_init_1362','yzm_jy_1362','before_sp_yzm'].filter(name=>typeof Object.getOwnPropertyDescriptor(window,name)?.value==='function').map(name=>[name,String(Object.getOwnPropertyDescriptor(window,name).value)])),native_page_open_external:String(window.jQuery.page?.openExternal||''),native_context_set_data:String(window.jQuery.UC?.setData||'')}:{}),
       ...(c.domain==='remuneration'?{native_form_sources:Object.fromEntries(['appendXmSelectItembySql','appendSelectItembySql','createSelectAfterGetData','parseParamsToData','getSelectCheckOptions'].map(name=>[name,String(window.jQuery.F?.[name]||'')]))}:{}),
-      definitions, business_actions_executed: false, ...(c.domain==='payments'?{supporting_queries:{bank:await post('loadDefinition.action?type=Q',{funcNo:'80',projid:'WF_YBX'})},native_engine_sources:{form_getDataToContext:String(window.jQuery.F?.getDataToContext||''),form_getFormData:String(window.jQuery.F?.getFormData||''),form_wrapBody:String(window.jQuery.F?.wrapFormBody||''),field_call_proc:String(window.jQuery.callProc||''),bind_event:String(window.jQuery.bindEvent||''),form_input_url:window.jQuery.form?.options?.inputDataURL||'',context_callFunc:String(window.jQuery.C?.callFunc||''),event_functions:Object.fromEntries(Object.entries(window.jQuery.F?.eventFunc||{}).filter(([k,v])=>typeof v==='function').map(([k,v])=>[k,String(v)])),query_loadMultiRows:String(window.jQuery.Q?.loadMultiRows||''),query_functions:Object.fromEntries(Object.entries(window.jQuery.Q?.fn||{}).filter(([k,v])=>typeof v==='function').map(([k,v])=>[k,String(v)])),context_bindData:String(window.jQuery.UC?.bindData||'')},native_engine_inventory:Object.fromEntries(['Q','F','UC','C'].map(key=>[key,window.jQuery[key]?Object.keys(window.jQuery[key]).map(name=>({name,type:typeof window.jQuery[key][name]})):[]]))}:{})});
+      definitions, ...(c.domain==='bills'?{native_bill_entry_sources:Object.fromEntries(Object.getOwnPropertyNames(window).flatMap(name=>{const fn=Object.getOwnPropertyDescriptor(window,name)?.value;if(typeof fn!=='function')return[];const code=String(fn);return /g0Serialno|showYbx|beforeShow|ybxMain|bxdd.*upd|modify.*ybx/i.test(name+' '+code)?[[name,code]]:[];}))}:{}), ...(c.domain==='notes'?{native_notes_helpers:Object.fromEntries(Object.getOwnPropertyNames(window).filter(name=>/spec|qita|bigdoc/i.test(name)).map(name=>[name,Object.getOwnPropertyDescriptor(window,name)?.value]).filter(([name,value])=>typeof value==='function').slice(0,30).map(([name,value])=>[name,String(value)])),native_bigdoc_get:String(window.jQuery.fn?.getUploadedFile||'')}:{}), business_actions_executed: false, ...(c.domain==='payments'?{supporting_queries:{bank:await post('loadDefinition.action?type=Q',{funcNo:'80',projid:'WF_YBX'})},native_engine_sources:{form_getDataToContext:String(window.jQuery.F?.getDataToContext||''),form_getFormData:String(window.jQuery.F?.getFormData||''),form_wrapBody:String(window.jQuery.F?.wrapFormBody||''),field_call_proc:String(window.jQuery.callProc||''),bind_event:String(window.jQuery.bindEvent||''),form_input_url:window.jQuery.form?.options?.inputDataURL||'',native_form_loader_sources:Object.fromEntries(Object.getOwnPropertyNames(window.jQuery.F||{}).flatMap(name=>{const fn=Object.getOwnPropertyDescriptor(window.jQuery.F,name)?.value;if(typeof fn!=='function')return[];const source=String(fn);return /inputDataURL|bindInputData/.test(source)?[[name,source]]:[];})),context_callFunc:String(window.jQuery.C?.callFunc||''),event_functions:Object.fromEntries(Object.entries(window.jQuery.F?.eventFunc||{}).filter(([k,v])=>typeof v==='function').map(([k,v])=>[k,String(v)])),query_loadMultiRows:String(window.jQuery.Q?.loadMultiRows||''),query_functions:Object.fromEntries(Object.entries(window.jQuery.Q?.fn||{}).filter(([k,v])=>typeof v==='function').map(([k,v])=>[k,String(v)])),context_bindData:String(window.jQuery.UC?.bindData||''),form_getInputData:String(window.jQuery.form?.getInputData||''),native_button_inventory:Object.getOwnPropertyNames(window.jQuery.page?.btn||{}),native_button_call_proc2:String(window.jQuery.page?.btn?.call_proc2||''),native_button_generateCmd2:String(window.jQuery.page?.btn?.generateCmd2||''),native_global_btnClickFunc:String(window.btnClickFunc||''),native_page_handleMsg:String(window.jQuery.page?.handleMsg||''),native_button_handleMsg:String(window.jQuery.page?.btn?.handleMsg||''),native_button_clickFunc:String(window.jQuery.page?.btn?.btnClickFunc||''),native_button_generateCmd:String(window.jQuery.page?.btn?.generateCmd||''),native_button_call_proc:String(window.jQuery.page?.btn?.call_proc||''),native_button_parseParamsToData:String(window.jQuery.page?.btn?.parseParamsToData||''),native_context_getData:String(window.jQuery.userContext?.getData||''),native_context_parser:String(window.jQuery.userContext?.parser||''),native_context_parser1:String(window.jQuery.userContext?.parser1||''),native_context_getDataType:String(window.jQuery.userContext?.getDataType||''),native_button_url:window.jQuery.page?.options?.btnEventURL||'',native_context_dataTypes:Object.fromEntries(['t.yt_amt','t.bx_amt','serialno','t.sno','t.amount'].map(k=>[k,window.jQuery.userContext.getDataType(k)])),native_current_serial_context:{main:window.jQuery.UC.bindData('#0-g0Serialno#'),serial:window.jQuery.UC.bindData('#61-serialno#')},native_http_ajax:String(window.jQuery.ajax||''),native_http_beforeSend:String(window.jQuery.ajaxSettings?.beforeSend||''),native_getDataBySqlBE:String(window.jQuery.getDataBySqlBE||''),native_bindContextVarStr:String(window.jQuery.bindContextVarStr||''),native_http_defaults:{mode:window.jQuery.ajaxSettings?.mode??null,port:window.jQuery.ajaxSettings?.port??null,timeout:window.jQuery.ajaxSettings?.timeout??null},native_http_hooks:Object.getOwnPropertyNames(window.jQuery).filter(k=>/ajax/i.test(k)).map(k=>({name:k,type:typeof Object.getOwnPropertyDescriptor(window.jQuery,k)?.value}))},native_engine_inventory:Object.fromEntries(['Q','F','UC','C'].map(key=>[key,window.jQuery[key]?Object.keys(window.jQuery[key]).map(name=>({name,type:typeof window.jQuery[key][name]})):[]]))}:{})});
   }
-  if(['approval-log','approval-context'].includes(c.action)){
+  if(c.action==='approval-log'){
     const target=c.approval_target;
     if(!target||!/^\d+$/.test(target.serial)||!/^\d+$/.test(target.instance)||!/^\w+$/.test(target.workflow)||
-       !Array.isArray(target.source_rows)||!target.source_rows.length||
-       JSON.stringify(c.contracts?.map(c=>c.funcno).sort())!==JSON.stringify(c.action==='approval-context'?['109','1816']:['1816']))throw Error('APPROVAL_LOG_SCOPE');
+       !Array.isArray(target.source_rows)||!target.source_rows.length||c.contracts?.length!==1||c.contracts[0].funcno!=='1816')throw Error('APPROVAL_LOG_SCOPE');
     for(const row of target.source_rows)if(row['t.serial_no']!==target.serial||row['t.uni_key']!==target.instance||row['t.wfname']!==target.workflow)throw Error('APPROVAL_LOG_SOURCE_CHANGED');
     set('61-serialno',target.serial);set('61-wf_name',target.workflow);set('61-uni_key',target.instance);
-    if(c.action==='approval-context'){
-      const nodes=[...new Set(target.source_rows.map(r=>r['t.node_id']))];
-      if(nodes.length!==1||!/^\d+$/.test(nodes[0]))throw Error('APPROVAL_NODE_AMBIGUOUS');
-      set('61-node_id',nodes[0]);
-    }
     const sections=await readSections(c.contracts);
-    const log=sections.find(s=>s.funcno==='1816');
-    if(log?.complete!==true)throw Error('APPROVAL_LOG_INCOMPLETE');
+    if(sections[0]?.complete!==true)throw Error('APPROVAL_LOG_INCOMPLETE');
     const approved=await reimbursementBusinessApi({...c,action:'approval-history',approval_serial:target.serial,contracts:c.approval_history_contracts});
     if(approved.complete!==true||approved.rows.some(row=>row['t.serial_no']!==target.serial))throw Error('APPROVAL_LOG_APPROVED_SCOPE');
-    return result({complete:true,account_scope:'current_approver_source',target,history:log.rows,
-      ...(c.action==='approval-context'?{approval_fields:sections.find(s=>s.funcno==='109').rows}:{}),
+    return result({complete:true,account_scope:'current_approver_source',target,history:sections[0].rows,
       approved_rows:approved.rows,source_reference:target.source,page_context_modified:false,selection_write:false,requests:requests.concat(approved.requests)});
   }
   if (['approvals-list','approval-history'].includes(c.action)) {
@@ -164,7 +172,7 @@ async function reimbursementBusinessApi(c) {
       set(filterNo+'-'+token[1],'');
     }
     if(c.approval_serial!==undefined){
-      if(!/^\d+$/.test(c.approval_serial))throw Error('APPROVAL_HISTORY_SERIAL');
+      if(!history||!/^\d+$/.test(c.approval_serial))throw Error('APPROVAL_HISTORY_SERIAL');
       set(filterNo+'-t.serial_no',c.approval_serial);
     }
     set(queryNo+'-COND','');set(queryNo+'-CONDOBJ',[]);set(queryNo+'-CURRPAGE',1);
@@ -176,7 +184,7 @@ async function reimbursementBusinessApi(c) {
       moneyCents(row['t.amount']);keys.add(key);
     }
     return result({complete:true,account_scope:history?'current_approver_history':'current_approver',identity:{userid:c.expected_userid},
-      query_scope:(history?'native_approved_list':'native_approval_list')+(c.approval_serial?'_exact_serial':'_empty_filters'),rows,total_records:rows.length,
+      query_scope:(history?'native_approved_list':'native_approval_list')+(c.approval_serial!==undefined?'_exact_serial':'_empty_filters'),rows,total_records:rows.length,
       role_labels_from_native:true,approval_permission_not_inferred:true,
       page_context_modified:false,selection_write:false});
   }
@@ -256,11 +264,16 @@ async function reimbursementBusinessApi(c) {
         moneyCents(rows[0]['t.total_amt']) !== moneyCents(c.expected_amount))
       throw Error('BUSINESS_API_CASE_MISMATCH');
     set('61-serialno', c.serial);
+    if (c.domain === 'circulation') {
+      // W229 uses a separate condition slot. Clear it in this bill's read-only context.
+      set('330-COND', ''); set('330-CONDOBJ', []);
+    }
     if (c.domain === 'funding') set('61-ignore_zero', 'N');
     if (c.domain === 'notes') {
       const xtype=c.notes_xtype || '33&33', parts=xtype.split('&');
-      if(parts.length!==2 || !parts.every(p=>/^[A-Za-z0-9_\u4e00-\u9fff|]{1,100}$/.test(p)) ||
-        !(parts[0]===parts[1]&&!parts[0].includes('|') || parts[1]==='CHECK_DW'&&parts[0]==='CHECK_DW|'+c.serial)) throw Error('BUSINESS_API_NOTES_SCOPE');
+      const itineraryIssue=parts.length===2&&parts[1]==='TRIPTOURNOCLOSE'&&parts[0]==='TRIPTOURNOCLOSE-'+c.serial;
+      if(!itineraryIssue&&(parts.length!==2 || !parts.every(p=>/^[A-Za-z0-9_\u4e00-\u9fff|]{1,100}$/.test(p)) ||
+        !(parts[0]===parts[1]&&!parts[0].includes('|') || parts[1]==='CHECK_DW'&&parts[0]==='CHECK_DW|'+c.serial))) throw Error('BUSINESS_API_NOTES_SCOPE');
       set('61-XTYPE',xtype);
     }
     if (c.domain === 'travel') set('61-xgbt_src','报销单列表');

@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),{webcrypto}=require('node:crypto');
-const source=['finance_http.js','finance_native_protocol.js','finance_native_form.js','finance_preview_api.js','finance_pre_review_api.js'].map(n=>fs.readFileSync(path.join(__dirname,'../tools',n),'utf8')).join('\n');
+const source=['finance_page_contract.js','finance_http.js','finance_native_protocol.js','finance_native_form.js','finance_preview_api.js','finance_pre_review_api.js'].map(n=>fs.readFileSync(path.join(__dirname,'../tools',n),'utf8')).join('\n');
 const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
 async function run(mode='ok') {
   const names=['param_show_name','param_desc','param_key','param_key2','param_key3','param_key4','param_show_rule'];

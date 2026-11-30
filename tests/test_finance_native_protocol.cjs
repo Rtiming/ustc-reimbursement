@@ -50,3 +50,25 @@ console.log('native protocol: data-only serialization, escaping, identity and am
 const varchar=vm.runInNewContext('('+protocol.parameters('#282-dd.review_kind#',{'WF_YBX$282-DD.REVIEW_KIND':''},{'dd.review_kind':'VARCHAR2'})+')');
 assert.equal(varchar[0].type,'VARCHAR2');assert.equal(varchar[0].value,'');
 assert.throws(()=>protocol.parameters('#282-dd.review_kind#',{'WF_YBX$282-DD.REVIEW_KIND':''},{'dd.review_kind':'UNKNOWN'}),/TYPE/);
+
+(async()=>{
+ const calls=[],check='`$'+'b'.repeat(32)+':#61-serialno#';
+ const http={post:async(url,data,type)=>{calls.push({url,data,type});return 'pass';}};
+ assert.equal(await protocol.boundCall(http,check,[spec],context),'pass');
+ assert.equal(calls.length,2);
+ assert.equal(calls[0].url,'commonUpdate_responseButtonEvent.action');
+ assert(!calls[0].data.cmd.includes('proc0'));
+ assert.equal(calls[1].url,'common_callProc.action');
+ assert.equal(calls[1].data.procName,'$'+'a'.repeat(32));
+ assert.equal(JSON.parse(calls[1].data.userData)['WF_YBX$61-SERIALNO'],'123');
+ calls.length=0;
+ await protocol.boundCall(http,'',[spec],context);assert.equal(calls.length,1);
+ const rejected=[];
+ const guard={post:async(url,data)=>{rejected.push(data);return 'judge:需确认';}};
+ assert.equal(await protocol.boundCall(guard,check,[spec],context),'judge:需确认');assert.equal(rejected.length,1);
+ await assert.rejects(()=>protocol.boundCall(http,'',[spec,spec],context),/SINGLE_PROCEDURE/);
+ await assert.rejects(()=>protocol.boundCall(http,'',[spec],{}),/MISSING_VALUE/);
+ const bad={post:async()=> 'passlocal(61-serialno:WRONG)'};
+ await assert.rejects(()=>protocol.boundCall(bad,check,[spec],context),/LOCAL_KEY/);
+ console.log('native bound procedure: explicit case context, guard stop, single dispatch passed');
+})().catch(e=>{console.error(e);process.exitCode=1;});

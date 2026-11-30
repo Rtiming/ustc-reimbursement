@@ -15,7 +15,7 @@ import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 
-from material_review_model import asset_path, canonical, digest, load, now, require, sha, validate
+from material_review_model import asset_path, canonical, digest, load, now, portable_path, require, sha, validate
 from material_review_store import events, state
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -280,8 +280,8 @@ def _handoff(package, workspace, data, version, current):
                         for c in e.get('changes', [e]) if c.get('attachment')}
     for relative, asset in attachment_paths.items():
         path = asset_path(data, asset, workspace)
-        from material_review_model import attachment_relative_path
-        package.add('workspace/'+attachment_relative_path(relative).as_posix(), path.read_bytes(), original_sha256=asset['sha256'], role='attachment')
+        member = portable_path(relative, subtree='attachments').as_posix()
+        package.add('workspace/'+member, path.read_bytes(), original_sha256=asset['sha256'], role='attachment')
     validate(portable)
     portable_version = digest(portable)
     package.add(f'workspace/versions/{portable_version}.json', canonical(portable))

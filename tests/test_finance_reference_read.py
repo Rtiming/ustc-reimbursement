@@ -52,7 +52,7 @@ class ReferenceReadTests(unittest.TestCase):
     def test_staff_lookup_does_not_require_or_inherit_a_bill(self):
         params=dict(action='staff-lookup',staff_query='T100',tab_id='7',expected_userid='TEST001')
         validate(params)
-        for extra in [{'domain':'basic'},{'source_job_id':'j_'+'a'*24},{'staff_query':'*'},{'staff_query':'PB00'},{'staff_query':'杨小鹏'}]:
+        for extra in [{'domain':'basic'},{'source_job_id':'j_'+'a'*24},{'staff_query':'*'},{'staff_query':'PB00'},{'staff_query':'张示例'}]:
             with self.assertRaises(ValueError):validate({**params,**extra})
         args=command(self.service,{**self.request,'parameters':params},self.root)
         code=(self.root/'business-api.js').read_text()

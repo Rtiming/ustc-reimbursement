@@ -61,6 +61,7 @@ ALIASES = {
     'skills/ustc-reimbursement/SKILL.md': 'distribution/skills/ustc-reimbursement/SKILL.md',
     'data/workflow_defaults.json': 'distribution/data/workflow_defaults.json',
     'data/material_rules.json': 'distribution/data/material_rules.json',
+    'data/option_profiles.json': 'distribution/data/option_profiles.json',
     'data/distribution.json': 'distribution/data/distribution.json',
 }
 

@@ -9,7 +9,11 @@ import sys
 
 
 def configuration(path):
-    raw=Path(path).read_bytes();value=json.loads(raw.decode('utf-8-sig'))
+    raw=Path(path).read_bytes()
+    return validate_configuration(json.loads(raw.decode('utf-8-sig')),raw)
+
+
+def validate_configuration(value,raw):
     allowed={'username','credential_reference','credential_backend','secret_values_in_project','credential_cli','credential_config','credential_command'}
     if (not isinstance(value,dict)or set(value)-allowed or value.get('credential_backend')not in {'rtime-credentials','json-command'}or
         value.get('secret_values_in_project')is not False or not re.fullmatch(r'[A-Za-z0-9_@.+-]{2,128}',str(value.get('username','')))or

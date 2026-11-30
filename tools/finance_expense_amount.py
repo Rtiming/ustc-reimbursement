@@ -256,9 +256,17 @@ def prepare_http_reduction(request, receipt, source, invoice_claims):
                      'current_amount':f'{current:.2f}','ord':ordinal,'serial':request['serial'],'native_fields':dict(row)})
     if len({r['invoice_guid'].lower()for r in rows})!=len(rows)or len({r['invoice_number']for r in rows})!=len(rows):raise ValueError('HTTP金额GUID或票号重复')
     row_total=sum((_amount(r['current_amount'])for r in rows),Decimal(0))
-    if body.get('editor_scope')=='whole_bill':
+    scope=body.get('editor_scope')
+    if scope in {'whole_bill','expense_group'}:
         owned=body.get('owned_invoice_rows',[])
-        if row_total!=_amount(body['bill']['t.total_amt'],native=True) or len(owned)!=len(rows):raise ValueError('整单编辑金额或票据范围不完整')
+        if scope=='whole_bill':
+            scope_total=_amount(body['bill']['t.total_amt'],native=True)
+        else:
+            family=[e for e in body['entries'] if e['group']==request['group']]
+            if len(family)<2:raise ValueError('跨科目编辑须有同名费用分组的完整小计')
+            scope_total=sum((_amount(e['amount'],native=True)for e in family),Decimal(0))
+            if scope_total>=_amount(body['bill']['t.total_amt'],native=True):raise ValueError('费用分组范围超出整单')
+        if row_total!=scope_total or len(owned)!=len(rows):raise ValueError('编辑金额或票据范围不完整')
         for row in rows:
             matches=[r for r in owned if r.get('t.tk_guid')==row['invoice_guid']]
             if(len(matches)!=1 or matches[0].get('t.serial_no')!=request['serial'] or row['invoice_number']not in str(matches[0].get('t.tk_code_abst',''))

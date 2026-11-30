@@ -6,7 +6,7 @@ async function reimbursementCreatePrepare(c) {
   const h=createReimbursementHttp(c.expected_userid,{prefix:'CREATE_API',requests,timeout:15000,
     allowed:['definition','binding','formTemplate']});
   const {data:context,set,get}=h.contextCopy();
-  const hash=async value=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)))].map(n=>n.toString(16).padStart(2,'0')).join('');
+  const hash=ReimbursementPageContract.sha256;
   const d=await h.post('loadDefinition.action?type=W',{winno:'33',projid:'WF_YBX'});
   const projected=Object.fromEntries(['wins','funcs','funcMap','actMap'].map(k=>[k,d[k]]));
   if(await hash(JSON.stringify(ReimbursementNativeForm.canonical(projected)))!==contract.definition_sha256)throw Error('CREATE_API_DEFINITION_CHANGED');
@@ -51,7 +51,7 @@ async function reimbursementCreatePrepare(c) {
       const found=pool.rows.filter(r=>r['t.tk_guid']===ticket.guid);
       if(found.length!==1||JSON.stringify(ReimbursementNativeForm.canonical(found[0]))!==JSON.stringify(ReimbursementNativeForm.canonical(ticket.native_row)))throw Error('CREATE_API_SELECTED_ROW_CHANGED');
       const r=found[0];
-      const verifiedReceipt=ticket.source_kind==='nonvat'&&ticket.type==='MULTITK'&&r['t.tk_type']==='MULTITK'&&r['t.tk_code_abst']==='批/其他发票'&&r['t.auth_rst_desc']==='正常';
+      const verifiedReceipt=ticket.source_kind==='nonvat'&&ticket.type==='MULTITK'&&r['t.tk_type']==='MULTITK'&&['批/其他发票','批/国外票据'].includes(r['t.tk_code_abst'])&&r['t.auth_rst_desc']==='正常';
       if(r['t.tk_mod_flag']!=='NORMAL'||!verifiedReceipt&&r['t.auth_rst_desc']!=='正常(已认证)'||r['t.serial_no']||!['','N','0'].includes(r['t.PC_Has_chosen'])||r['t.tk_type']==='MEDICAL'||ReimbursementHttpValues.moneyCents(r['t.tk_total_amt'])!==ReimbursementHttpValues.moneyCents(ticket.amount))throw Error('CREATE_API_SELECTED_ROW_INELIGIBLE');
       targets.push(r);
     }
@@ -76,7 +76,7 @@ async function reimbursementCreateExecute(c) {
   if(!registry){registry=Object.create(null);Object.defineProperty(window,registryKey,{value:registry,configurable:true});}
   if(Object.hasOwn(registry,c.token))throw Error('CREATE_API_ORIGINAL_INTENT');
   const marker={case_id:c.case_id,userid:c.expected_userid,token:c.token,phase:'prepared',create_dispatched:false};registry[c.token]=marker;
-  const h=createReimbursementHttp(c.expected_userid,{prefix:'CREATE_API',requests,timeout:15000,phase:()=>marker.phase,allowed:['button']});
+  const h=createReimbursementHttp(c.expected_userid,{prefix:'CREATE_API',requests,timeout:15000,phase:()=>marker.phase,allowed:['button','procedure']});
   const {data:context,set,get}=h.contextCopy();
   for(const key of ['0-OUTER-UNIKEY','0-USERINFO.ALL_USERROLE']){
     const value=window.jQuery.UC.bindData('#'+key+'#');if(typeof value!=='string')throw Error('CREATE_API_VIEW_CONTEXT');set(key,value);
@@ -86,7 +86,7 @@ async function reimbursementCreateExecute(c) {
       '61-trip_ids':'','61-BX_JKINFO':'','0-tk_sx_id':'','61-bxsxid':'','976-T.ID':'',
       '53-MultiRows':c.selected.map(t=>t.guid).join(';'),'53-MultiCount':String(c.selected.length),'0-CURRFUNC':'53'}))set(key,value);
   const call=async(check,procs,keys)=>{
-    const raw=await h.post('commonUpdate_responseButtonEvent.action',{cmd:ReimbursementNativeProtocol.command(check,procs,context,{}),projid:'WF_YBX',userContext:JSON.stringify(context),async:false},'text');
+    const raw=c.bound_procedures?await ReimbursementNativeProtocol.boundCall(h,check,procs,context,{}):await h.post('commonUpdate_responseButtonEvent.action',{cmd:ReimbursementNativeProtocol.command(check,procs,context,{}),projid:'WF_YBX',userContext:JSON.stringify(context),async:false},'text');
     (marker.native_responses??=[]).push({phase:marker.phase,raw});
     let allowed=keys;
     if(marker.phase==='create_requested'){
@@ -95,7 +95,8 @@ async function reimbursementCreateExecute(c) {
       if(extras.some(k=>!(/^(?:0|61)-[A-Za-z0-9_.]+$/i.test(k)||k==='pgWrite_item24-cj_Display')||/^0-userinfo\./i.test(k)))throw Error('CREATE_API_RESPONSE_KEYS');
       allowed=[...new Set([...keys,...extras])];
     }
-    const parsed=ReimbursementNativeProtocol.response(raw,allowed),applied=new Set(keys.map(k=>k.toUpperCase()));
+    // 此固定只读入口初始化过程不返回local字段；callProc的空串等同原按钮层补出的pass。
+    const parsed=ReimbursementNativeProtocol.response(raw===''&&marker.phase==='view_init_requested'?'pass':raw,allowed),applied=new Set(keys.map(k=>k.toUpperCase()));
     if(parsed.accepted)for(const [key,value]of Object.entries(parsed.updates))if(applied.has(key))set(key,value);
     return parsed;
   };

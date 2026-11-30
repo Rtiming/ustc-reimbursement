@@ -192,9 +192,12 @@ def commands(suite, python):
 
 
 def step_timeout(value):
-    seconds = int(value)
-    if not 1 <= seconds <= 3600:
-        raise argparse.ArgumentTypeError('单步限时须为1至3600秒')
+    try:
+        seconds = int(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError('检查时间须为1至1800秒的整数') from None
+    if not 1 <= seconds <= 1800:
+        raise argparse.ArgumentTypeError('检查时间须为1至1800秒的整数')
     return seconds
 
 
@@ -205,18 +208,20 @@ def main():
     parser.add_argument('--output-dir', type=Path, help='新建结果目录，不覆盖历史验证')
     parser.add_argument('--plan', action='store_true', help='只列命令，不执行')
     parser.add_argument('--keep-going', action='store_true', help='离线诊断时失败后继续独立检查；最终仍返回失败')
-    parser.add_argument('--step-timeout', type=step_timeout, default=300, help='每组检查秒数，默认300；完整Python套件已超过2000项')
+    parser.add_argument('--step-timeout', type=step_timeout, default=300,
+                        help='每组检查的时间预算（秒，1至1800，默认300）；完整Python套件已超过2000项，较慢Windows全量回归可显式给600')
     args = parser.parse_args()
     local = ROOT/'.local/mcp-venv'/('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
     python = str(Path(args.python).expanduser().absolute()) if args.python else str(local if local.exists() else Path(sys.executable))
     todo = commands(args.suite, python)
     if args.plan:
-        print(json.dumps({'suite': args.suite, 'python': python, 'commands': todo, 'step_timeout': args.step_timeout, 'browser_access': False}, ensure_ascii=False))
+        print(json.dumps({'suite': args.suite, 'python': python, 'commands': todo,
+                          'step_timeout_seconds': args.step_timeout, 'browser_access': False}, ensure_ascii=False))
         return 0
     output = (args.output_dir or ROOT/'.local/checks'/(datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+uuid.uuid4().hex[:8])).resolve()
     output.mkdir(parents=True, exist_ok=False)
     result = {'schema': 'reimbursement-project-check-v1', 'suite': args.suite, 'python': python,
-              'browser_access': False, 'keep_going': args.keep_going, 'step_timeout': args.step_timeout,
+              'browser_access': False, 'keep_going': args.keep_going, 'step_timeout_seconds': args.step_timeout,
               'created_at_utc': datetime.now(timezone.utc).isoformat(), 'checks': []}
     env = dict(os.environ)
     env['PYTHONUTF8'] = '1'

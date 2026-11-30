@@ -196,7 +196,28 @@ def _source(material):
     if 'reviewed_page_evidence' in material:
         from case_invoice_page_evidence import declaration
         result['reviewed_page_evidence'] = declaration(material['reviewed_page_evidence'], _path, _sha)
+    if 'buyer_tax_exception' in material:
+        result['buyer_tax_exception'] = _buyer_tax_exception(material['buyer_tax_exception'], records)
     return result
+
+
+def _buyer_tax_exception(value, records):
+    """本案用户授权的购方税号空白例外；只登记，不放宽名称或错误税号。"""
+    if not isinstance(value, dict) or set(value) != {'invoice_number', 'reason', 'authorized_by', 'authorized_at', 'explanation'}:
+        raise ValueError('buyer_tax_exception须含invoice_number/reason/authorized_by/authorized_at/explanation')
+    number = _number(value['invoice_number'])
+    if number not in [record['number'] for record in records]:
+        raise ValueError('buyer_tax_exception票号须属于该原件')
+    for key in ('reason', 'authorized_by', 'authorized_at'):
+        if not isinstance(value[key], str) or not value[key].strip() or '\x00' in value[key]:
+            raise ValueError('buyer_tax_exception.' + key + '须为非空文本')
+    explanation = value['explanation']
+    if not isinstance(explanation, dict) or set(explanation) != {'path', 'sha256'}:
+        raise ValueError('buyer_tax_exception.explanation须为path/sha256')
+    return {'invoice_number': number, 'reason': value['reason'], 'authorized_by': value['authorized_by'],
+            'authorized_at': value['authorized_at'],
+            'explanation': {'path': str(_path(explanation['path'], 'buyer_tax_exception.explanation.path')),
+                            'sha256': _sha(explanation['sha256'], 'buyer_tax_exception.explanation.sha256')}}
 
 
 def build_manifest(case, case_id, approved_roots, invoice_numbers=None):
@@ -245,6 +266,11 @@ def build_manifest(case, case_id, approved_roots, invoice_numbers=None):
             grouped[digest] = {**copy.deepcopy(source), 'invoice_number_candidates': [],
                                'invoice_records': [], 'sources': []}
         item = grouped[digest]
+        if 'buyer_tax_exception' in source:
+            exception = source['buyer_tax_exception']
+            if item.get('buyer_tax_exception', exception) != exception:
+                raise ValueError('同字节来源的购方税号例外声明冲突')
+            item['buyer_tax_exception'] = copy.deepcopy(exception)
         if 'reviewed_page_evidence' in source:
             evidence = source['reviewed_page_evidence']
             if item.get('reviewed_page_evidence', evidence) != evidence:

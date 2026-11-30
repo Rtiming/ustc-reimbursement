@@ -10,7 +10,7 @@ The Windows offline bundle includes a pinned Python runtime and dependencies. Ex
 
 A local reimbursement assistant for people and AI agents: document intake and archiving, PDF/OCR, sourced policy profiles, CLI/JSON, and stdio MCP. The browser adapter targets the University of Science and Technology of China (USTC). This is an independent project, not an official university service.
 
-This is **0.6.1-beta.1**, a prerelease for isolated installation, document handling and interface evaluation. See the [bilingual release notes](docs/releases/v0.6.1-beta.1.md). Historical Windows operations have been recorded on an older patched installation. This release incorporates reusable fixes; exact-package acceptance and live device acceptance remain separate. Every payment route, live export and the five-minute batch target are not certified. Existing 0.4 installations do not receive these security fixes automatically.
+This is **0.7.0-beta.1**, a prerelease for isolated installation, document handling and interface evaluation. See the [bilingual release notes](docs/releases/v0.7.0-beta.1.md). It merges the maintainer's later finance interfaces, login recovery, submission options, category planning and batch export into the public line, together with the 0.6.x human/agent workbench and Windows offline delivery, as one source tree. Historical Windows operations were recorded on an older patched installation; exact-package acceptance and live device acceptance remain separate. Every payment route, live export and the five-minute batch target are not certified. Existing 0.4 installations do not receive these security fixes automatically.
 
 ## Install
 

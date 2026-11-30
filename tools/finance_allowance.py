@@ -72,7 +72,9 @@ def command(service,request,folder):
 def original(c,runtime,recover=False):
     envelope=read(runtime)
     expected='(async()=>{'+checked_text(c['adapter'])+';return await reimbursementAllowanceCreate('+json.dumps({**c,'creation_prepare':checked(c['creation_prepare'])['result'],'pending_registered':True},ensure_ascii=False)+');})()'
-    if envelope.get('tab_id')!=c['tab_id']or ref(envelope['script'])['sha256']!=envelope.get('source_sha256')or Path(envelope['script']).read_text()!=expected:raise ValueError('补助原创建脚本、SHA或标签不同')
+    from finance_frozen_recovery import original_script
+    if envelope.get('tab_id')!=c['tab_id']:raise ValueError('补助原创建脚本、SHA或标签不同')
+    original_script(envelope,expected,error='补助原创建脚本、SHA或标签不同')
     if envelope.get('phase')=='script_completed':return envelope['result'],envelope['executed_at_utc'],ref(runtime)
     if not recover:raise ValueError('补助创建结果未知，保留原marker，不重发')
     from finance_backend import assert_original_transport

@@ -27,6 +27,19 @@ def json_objects(text):
     return found
 
 
+def command_failure_message(code, timed_out, error_text, values, native_error=None):
+    """Prefer the concrete business error; keep detailed diagnostics in their log."""
+    if isinstance(native_error, str) and native_error.strip():
+        return native_error[-3000:]
+    for value in reversed(values):
+        error = value.get('error') if isinstance(value, dict) else None
+        if isinstance(error, str) and error.strip():
+            return error[-3000:]
+    if error_text.strip():
+        return error_text[-3000:]
+    return '操作超时，先回读，不盲重试' if timed_out else f'操作失败（退出码{code}），先检查回执，不盲重试'
+
+
 def retain_unverified_cleanup(service, case_id, folder, result, cleanup):
     if cleanup.get('ok') is not False:
         return
@@ -54,7 +67,7 @@ def run_in_context(request_file, request):
     service = AssistantService(request['workspace'], request['material_roots'], request['python'])
     material_task = request['operation'] in MATERIAL_OPERATIONS
     ocr_task = request['operation'] == 'material_ocr'
-    print_batch_task = request['operation'] == 'print_batch'
+    print_batch_task = request['operation'] in ('print_batch', 'bill_batch')
     external = request['execute'] and not material_task and not (request['operation']=='invoice' and request['parameters'].get('action')=='read')
     result = {'status': 'failed', 'started_at_utc': stamp(), 'system_result_verified': False, 'external_action_requested': external,'business_command_dispatched':False}
     if request.get('runtime_context'):
@@ -68,7 +81,10 @@ def run_in_context(request_file, request):
             result['local_material_task'] = True
     try:
         local_coverage = request['operation'] == 'business' and request['parameters'].get('action') == 'print-coverage'
-        browser_operation = not material_task and not print_batch_task and not local_coverage and (request['operation'] in ['approver_batch','business', 'tabs', 'read_system', 'access', 'invoice_verification', 'invoice_selection', 'invoice_retry'] or request['execute'])
+        from finance_session_tidy import uses_browser_tab
+        browser_operation = not material_task and not print_batch_task and not local_coverage and (request['operation'] in ['approver_batch','business', 'tabs', 'read_system', 'access', 'invoice_verification', 'invoice_selection', 'invoice_retry'] or request['execute'] or uses_browser_tab(request))
+        options_stage = request['operation'] == 'stage' and request['parameters'].get('stage') == 'options'
+        browser_operation = browser_operation or (options_stage and bool(request['parameters'].get('tab_id')))
         with service.mutex(request['case_id'], wait=3), (service.mutex(request['case_id'], wait=3, browser=True) if browser_operation else nullcontext()):
             from finance_open_draft import is_open_draft, ensure_globally_idle,pending_read_reference
             if is_open_draft(request):
@@ -80,16 +96,31 @@ def run_in_context(request_file, request):
             _, paths = service.resolve(request['case_id'])
             receipts = paths['state'].parent/'receipts'
             before = set(receipts.rglob('*.json')) if not material_task and receipts.exists() else set()
-            cmd = service.command(request, folder)
+            from finance_session_tidy import before_finance_job
+            effective, session_binding = before_finance_job(service, request, folder) if browser_operation else (request, None)
+            cmd = service.command(effective, folder)
             if browser_operation:
                 from finance_execution_mode import prepare_focus
-                focus=prepare_focus(request,paths['case'],folder)
+                focus=prepare_focus(effective,paths['case'],folder)
                 if focus:result['execution_mode']=focus
             atomic_json(folder/'running.json', {'worker_pid': os.getpid()})
             atomic_json(folder/'status.json', {**result, 'status': 'running', 'operation': request['operation']})
             timed_out = False
             with (folder/'stdout.log').open('w', encoding='utf-8') as out, (folder/'stderr.log').open('w', encoding='utf-8') as err:
-                process, command_owner = start_command(cmd, cwd=PROJECT, env=child_env(), stdout=out, stderr=err)
+                environment=child_env()
+                if request['operation']=='access' and (request['parameters'].get('action')=='portal'
+                        or request['parameters'].get('action')=='sessions' and request['execute']):
+                    lease=read_json(service.root/'.local/assistant_locks/browser.lock')
+                    environment['REIMBURSEMENT_SESSION_TIDY_LEASE']=lease['lock_id']
+                if session_binding and sys.platform == 'darwin':
+                    session_receipt, target_tab = session_binding
+                    environment.update(REIMBURSEMENT_EDGE_TAB_NAMESPACE=session_receipt['tab_id_namespace'],
+                                       REIMBURSEMENT_EDGE_WINDOW_ID=target_tab['window_id'])
+                if request.get('account_userid'):
+                    environment['REIMBURSEMENT_EXPECTED_USERID']=request['account_userid']
+                    environment['REIMBURSEMENT_REGISTERED_ACCOUNT']='1'
+                    environment['REIMBURSEMENT_ACCOUNT_WORKSPACE']=str(service.root)
+                process, command_owner = start_command(cmd, cwd=PROJECT, env=environment, stdout=out, stderr=err)
                 result['business_command_dispatched']=True
                 # worker退出不代表它已派发的命令退出；恢复时分别核对，不能据父PID删锁。
                 atomic_json(folder/'running.json', {'worker_pid': os.getpid(), 'command_pid': process.pid,
@@ -117,7 +148,7 @@ def run_in_context(request_file, request):
             error_text = (folder/'stderr.log').read_text(encoding='utf-8')
             if code or timed_out:
                 native_error = None
-                if not error_text.strip() and (folder/'output.json').is_file():
+                if (folder/'output.json').is_file():
                     try:
                         envelope = read_json(folder/'output.json')
                         body = envelope.get('result', envelope)
@@ -125,8 +156,14 @@ def run_in_context(request_file, request):
                             native_error = body['error']
                     except (OSError, ValueError, AttributeError):
                         pass  # 无有效回执时保留原退出/超时边界，不推测原生结果。
-                result['error'] = error_text[-3000:] if error_text.strip() else native_error[-3000:] if native_error else (
-                    '操作超时，先回读，不盲重试' if timed_out else f'操作失败（退出码{code}），先检查回执，不盲重试')
+                result['error'] = command_failure_message(code, timed_out, error_text, values, native_error)
+            if (result['status'] == 'completed' and request['operation'] == 'record_result'
+                    and request['parameters'].get('kind') == 'bind-serial'):
+                from finance_category_health import after_bind
+                try:
+                    after_bind(service, paths, request['parameters']['serial'], folder.name, environment)
+                except (OSError, ValueError, TypeError, KeyError) as error:
+                    result['default_category_check_error'] = str(error)
             candidates = sorted(set(receipts.rglob('*.json'))-before) if not material_task and receipts.exists() else []
             for p in [folder/'output.json', folder/'activity.docx', folder/'render/render_receipt.json']:
                 if p.exists(): candidates.append(p)
@@ -174,10 +211,13 @@ def run_in_context(request_file, request):
                 for name in ['native-create-input.json','native-create-execution.json','native-create-prepare.json','native-create.json','native-create-recovered.json','native-create-readback.json','create-recovery-source.json']:
                     p=folder/name
                     if p.exists():candidates.append(p)
-            if request['operation']=='submission':
-                for name in ['native-submission-input.json','native-submission-prepare.json']:
+            if request['operation'] == 'submission' or options_stage:
+                for name in ['native-submission-input.json','native-submission-prepare.json',
+                             'native-options-readback.json','operator_readback_ack.json']:
                     p=folder/name
                     if p.exists():candidates.append(p)
+            if request['operation'] == 'read_system' and (folder/'original-options-result.json').is_file():
+                candidates.append(folder/'original-options-result.json')
             artifacts = []
             for i, p in enumerate(candidates):
                 artifacts.append({'artifact_id': 'a'+str(i), 'name': p.name, 'path': str(p.resolve()), 'sha256': hashlib.sha256(p.read_bytes()).hexdigest(), 'format': p.suffix[1:]})
@@ -205,6 +245,12 @@ def run_in_context(request_file, request):
     except Exception as e:
         result.update(status='unknown' if result.get('recovery_required') else 'failed', error=str(e), error_code=getattr(e, 'code', 'operation_error'), next='读取错误及overview后处理；不自动重试')
         traceback.print_exc(file=sys.stderr)
+    session_receipt = folder/'session-preflight.json'
+    if session_receipt.exists():
+        artifacts = result.setdefault('artifacts', [])
+        artifacts.append({'artifact_id': 'a'+str(len(artifacts)), 'name': session_receipt.name,
+                          'path': str(session_receipt.resolve()),
+                          'sha256': hashlib.sha256(session_receipt.read_bytes()).hexdigest(), 'format': 'json'})
     if material_task:
         if ocr_task:
             body = result.get('messages', [{}])[-1] if result.get('messages') else {}
@@ -234,6 +280,14 @@ def run_in_context(request_file, request):
             result['next'] = ('检查同一OCR job的日志及原workflow/run；不重新提交未知计算' if ocr_task else
                               '检查同一材料job的日志和原输出receipt.json；不转财务回读，不换请求号或目录重放未知结果')
     result['finished_at_utc'] = stamp()
+    output = folder/'output.json'
+    if output.is_file():
+        from workflow_report import native_job_problem, attach_job, _store
+        problem = native_job_problem(read_json(output), request)
+        if problem:
+            result.update(business_ok=False, needs_attention=True, business_problem=problem, case_id=request['case_id'], job_id=folder.name)
+            attach_job(result, request)
+            _store(service.root, 'job', request['operation'], result['run_report'])
     atomic_json(folder/'status.json', result)
 
 

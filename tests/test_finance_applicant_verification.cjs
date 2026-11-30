@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),crypto=require('node:crypto'),path=require('node:path');
-const source=fs.readFileSync(path.join(__dirname,'../tools/finance_applicant_verification.js'),'utf8');
+const source=['finance_page_contract.js', 'finance_applicant_verification.js'].map(n=>fs.readFileSync(require('node:path').join(__dirname,'../tools',n),'utf8')).join('\n');
 const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
 async function run(mode='ok'){
   const opened=[],posts=[],values={},elements={},pending={};

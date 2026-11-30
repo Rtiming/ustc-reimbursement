@@ -14,7 +14,7 @@ async function reimbursementFundingBuild(c) {
   const definition=await http.post('loadDefinition.action?type=W',{winno:'170',projid:'WF_YBX'});
   const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
   const projected=Object.fromEntries(['wins','funcs','funcMap','actMap'].map(k=>[k,definition[k]]));
-  const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(canonical(projected)))))].map(v=>v.toString(16).padStart(2,'0')).join('');
+  const hash=await ReimbursementPageContract.sha256(JSON.stringify(canonical(projected)));
   if(hash!==c.funding_contract.definition_sha256) throw Error('FUNDING_API_DEFINITION_CHANGED');
   const win=definition.wins.find(w=>String(w.winno)==='170'),form=definition.wins.find(w=>String(w.winno)==='171');
   const choose=win?.grid_btns.find(b=>b.btnguid===c.funding_contract.select_button);
@@ -62,6 +62,7 @@ async function reimbursementFundingBuild(c) {
   let implicit=null;
   const selectedProjects=rows.filter(r=>r['t.select_flag']==='已选').map(r=>r['t.uni_prj_code']).sort();
   if(!original[0].rows.length&&c.budget_allocation_mode==='system_default_single_funding'&&
+      read.bill['t.uni_prj_code']===codes[0]&&
       JSON.stringify(selectedProjects)===JSON.stringify([...codes].sort()))implicit=await reimbursementDefaultFunding(c);
   const matches=!!implicit||JSON.stringify(current)===JSON.stringify([...codes].sort()) &&
     leaves.reduce((sum,r)=>sum+moneyCents(r['t.amt']),0n)===moneyCents(c.expected_amount);
@@ -69,14 +70,34 @@ async function reimbursementFundingBuild(c) {
     business_transport:'native_http',system_write:false,save_dispatched:false,page_context_modified:false,
     definition_sha256:hash,bill:read.bill,original:{budget_rows:original[0].rows,...(implicit?{implicit_default:implicit.proof}:{})},changes:matches?{}:{projects:[...codes].sort()},
     candidates,requests:[...read.requests,...budget.requests,...requests,...(implicit?.requests||[])],observed_at:new Date().toISOString()};
-  return {report,http,requests,win,choose,save,other_save:form.func_btns.find(b=>b.caption==='YC_保存他人项目')};
+  return {report,http,requests,definition,win,choose,save,other_save:form.func_btns.find(b=>b.caption==='YC_保存他人项目')};
 }
 
 async function reimbursementFundingPrepare(c) {return (await reimbursementFundingBuild(c)).report;}
 
+async function reimbursementFundingNativeSaveWire(built,c,context){
+  const $=window.jQuery,fn=$.page?.btn?.generateCmd;
+  const hash=ReimbursementPageContract.sha256;
+  if(typeof fn!=='function'||await hash(String(fn))!==c.funding_contract.native_serializer_sha256)throw Error('FUNDING_API_NATIVE_SERIALIZER_CHANGED');
+  const page=$.page,original=$.UC.userData,originalPages=page.list;
+  const pageKey=page.idFunc.getCurrPageKey(page.mainWin[page.idFunc.getCurrPageKey()]);
+  if(typeof pageKey!=='string'||!pageKey||!Array.isArray(built.definition.wins))throw Error('FUNDING_API_NATIVE_PAGE_SCOPE');
+  const nativeContext={};let cmd;
+  try{
+    page.list={...originalPages,[pageKey]:{...originalPages[pageKey],wins:built.definition.wins}};
+    $.UC.userData=JSON.parse(JSON.stringify(context));
+    cmd=fn.call(page.btn,built.save.check_func,built.save.procs,null,nativeContext);
+  }finally{$.UC.userData=original;page.list=originalPages;}
+  const expected=ReimbursementNativeProtocol.command(built.save.check_func,built.save.procs,context,{});
+  const compact=text=>{let value='',quoted=false,escaped=false;for(const ch of text){if(quoted){value+=ch;if(escaped)escaped=false;else if(ch==='\\')escaped=true;else if(ch==='"')quoted=false;}else if(ch==='"'){quoted=true;value+=ch;}else if(!/\s/.test(ch))value+=ch;}return value;};
+  if(compact(cmd)!==compact(expected)||nativeContext['0-USERINFO.USERID']!==c.expected_userid||nativeContext['0-G0SERIALNO']!==c.serial||
+     (nativeContext['61-SERIALNO']??nativeContext['WF_YBX$61-SERIALNO'])!==c.serial)throw Error('FUNDING_API_NATIVE_SERIALIZATION_DIFFERENT');
+  return{cmd,context:nativeContext,page_context_restored:$.UC.userData===original&&page.list===originalPages};
+}
+
 async function reimbursementFundingSave(c) {
   let dispatched=false,prepared=null;
-  const steps=[];
+  const steps=[],responses=[];
   try {
     if(c.execute!==true || !c.expected_plan) throw Error('FUNDING_API_WRITE_INTENT');
     const built=await reimbursementFundingBuild(c);prepared=built.report;
@@ -85,17 +106,24 @@ async function reimbursementFundingSave(c) {
     if(!Object.keys(prepared.changes).length) return {...prepared,action:'funding-save',state:'already_matches_readback_required',requires_readback:true};
     const {data:context,set}=built.http.contextCopy();
     for(const key of Object.keys(context)) if(/^WF_YBX\$(?:242|243)-/.test(key)) delete context[key];
-    set('61-serialno',c.serial);set('61-ismulti_proj',c.funding.length>1?'Y':'N');
+    set('61-serialno',c.serial);set('0-g0Serialno',c.serial);set('61-ismulti_proj',c.funding.length>1?'Y':'N');
     async function dispatch(name,check,procs) {
       built.http.guard();dispatched=true;steps.push({name,state:'dispatched'});
-      const raw=await built.http.post('commonUpdate_responseButtonEvent.action',{
+      let raw;
+      if(name==='save'&&c.bound_procedures&&c.funding_contract.native_serializer_sha256){
+        const wire=await reimbursementFundingNativeSaveWire(built,c,context);
+        if(!wire.page_context_restored)throw Error('FUNDING_API_NATIVE_CONTEXT_NOT_RESTORED');
+        raw=await built.http.post('commonUpdate_responseButtonEvent.action',{cmd:wire.cmd,projid:'WF_YBX',userContext:JSON.stringify(wire.context),async:false},'text');
+      }else raw=c.bound_procedures?await ReimbursementNativeProtocol.boundCall(built.http,check,procs,context,{}):await built.http.post('commonUpdate_responseButtonEvent.action',{
         cmd:ReimbursementNativeProtocol.command(check,procs,context,{}),projid:'WF_YBX',userContext:JSON.stringify(context),async:false},'text');
+      if(typeof raw!=='string'||raw.length>65536)throw Error('FUNDING_API_RESPONSE_SIZE');
+      responses.push({name,text:raw});
       // 只解析本域临时上下文，绝不运行服务端返回的JS或接受账号/单号覆盖。
       const keys=[...raw.matchAll(/(?:local\(|;)([^():;]+):/g)].map(m=>m[1]);
       if(keys.some(k=>!(/^(?:242|243)-[A-Za-z0-9_.]+$/i.test(k) || /^61-(?!serialno$)[A-Za-z0-9_.]+$/i.test(k))))
         throw Error('FUNDING_API_RESPONSE_CONTEXT');
       ReimbursementNativeProtocol.applyResponse(raw,context,keys);steps.at(-1).state='accepted';
-      set('61-serialno',c.serial);set('61-ismulti_proj',c.funding.length>1?'Y':'N');
+      set('61-serialno',c.serial);set('0-g0Serialno',c.serial);set('61-ismulti_proj',c.funding.length>1?'Y':'N');
     }
     await dispatch('initialize','',built.win.beforeLoadProcs);
     const fresh=await reimbursementBusinessApi({...c,action:'bill-read',domain:'funding'});
@@ -117,10 +145,10 @@ async function reimbursementFundingSave(c) {
     }
     await dispatch('save',built.save.check_func,built.save.procs);
     return {...prepared,action:'funding-save',state:'saved_independent_readback_required',system_write:true,save_dispatched:true,
-      requires_readback:true,steps,requests:[...prepared.requests,...built.requests.slice(1),...fresh.requests]};
+      requires_readback:true,steps,responses,requests:[...prepared.requests,...built.requests.slice(1),...fresh.requests]};
   }catch(error){
     return {ok:false,complete:false,action:'funding-save',case_id:c.case_id,serial:c.serial,expected_userid:c.expected_userid,
-      business_transport:'native_http',system_write:dispatched,save_dispatched:dispatched,steps,prepared,
+      business_transport:'native_http',system_write:dispatched,save_dispatched:dispatched,steps,prepared,responses,
       state:dispatched?'unknown_save_readback_required':'rejected_before_save',requires_readback:true,error:String(error.message)};
   }
 }

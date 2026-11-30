@@ -133,5 +133,10 @@ def run(c,output):
     checkpoint()
     return report
 
-if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--input',type=Path,required=True);p.add_argument('--output',type=Path,required=True);a=p.parse_args();c=read_json(a.input);report=run(c,a.output);atomic_json(a.output,report);print(json.dumps({k:report[k]for k in ['ok','state','submitted_count','elapsed_seconds']},ensure_ascii=False));raise SystemExit(0 if report['ok']or report['state']=='verification_required'else 2)
+def main():
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--input',type=Path,required=True);p.add_argument('--output',type=Path,required=True);a=p.parse_args();c=read_json(a.input);report=run(c,a.output);atomic_json(a.output,report);print(json.dumps({k:report[k]for k in ['ok','state','submitted_count','elapsed_seconds']},ensure_ascii=False));return (0 if report['ok']or report['state']=='verification_required'else 2)
+
+
+if __name__ == '__main__':
+    from workflow_report import reported_main
+    raise SystemExit(reported_main('applicant_http_batch', 'run', main, root=Path(__file__).resolve().parents[1], execute=True))

@@ -9,10 +9,10 @@ import sys
 import time
 import uuid
 
-from platform_runtime import private_path, is_private_path, process_alive
+from platform_runtime import private_path, is_private_path, process_alive, runtime_local
 
 ROOT = Path(__file__).resolve().parents[1]
-STATE = ROOT / '.local' / 'edge-bridge'
+STATE = runtime_local(ROOT) / 'edge-bridge'
 HOST_NAME = 'cn.edu.ustc.reimbursement'
 MAX_REQUEST = 800_000
 
@@ -74,7 +74,7 @@ RESCUE_OPERATIONS = frozenset({'ping', 'tab-close', 'reload', 'page-read'})
 
 def request(operation, arguments=None, *, timeout=20, state=None, request_id=None):
     if operation not in {'inventory', 'evaluate', 'validate-tab', 'create-page', 'tab-origin', 'smoke',
-                         'ping', 'tab-close', 'reload', 'page-read','create-finance-window','wake-finance-tab','relocate-finance-tab','show-verification','show-approver-verification'}:
+                         'ping', 'tab-close', 'tidy-close-tab', 'reload', 'page-read','create-finance-window','wake-finance-tab','relocate-finance-tab','show-verification','show-approver-verification','portal-access'}:
         raise ValueError('未支持的Windows财务桥操作')
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 0 < timeout <= 20:
         raise ValueError('单次传输timeout须为0至20秒之间的有限正数')
@@ -127,14 +127,48 @@ def request(operation, arguments=None, *, timeout=20, state=None, request_id=Non
     raise TimeoutError('Windows财务桥timeout；原请求已保留，不重新派发写入：' + request_id)
 
 
+def observe_foreground():
+    """Read the foreground window in this process's desktop session."""
+    import ctypes
+    from ctypes import wintypes as wt
+    user = ctypes.WinDLL('user32', use_last_error=True)
+    user.GetForegroundWindow.restype = wt.HWND
+    user.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+    hwnd, pid = user.GetForegroundWindow(), wt.DWORD()
+    if not hwnd or not user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)) or not pid.value:
+        return None
+    return {'hwnd': int(hwnd), 'pid': pid.value}
+
+
 def inventory():
-    # SSH/AI客户端可能处于Session 0；桌面身份只能由浏览器原生主机观察。
-    from native_finance_bridge import inventory as native_inventory
-    return native_inventory()
+    value = request('inventory')
+    # New hosts observe from Edge's desktop. Older hosts supported local desktop callers.
+    observation = value.pop('host_foreground') if 'host_foreground' in value else observe_foreground()
+    if not isinstance(observation, dict) or not all(
+        type(observation.get(key)) is int and observation[key] > 0 for key in ('hwnd', 'pid')
+    ):
+        raise BridgeUnavailable('Windows前台身份不可核对；未执行页面操作')
+    return {**value, 'frontmost_bundle_id': 'windows-hwnd-' + str(observation['hwnd']),
+            'frontmost_process_id': observation['pid'],
+            'observed_at_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
 
 
-def evaluate(source, tab_id=None, *, timeout=20, access=False):
-    if os.environ.get('REIMBURSEMENT_EDGE_TAB_NAMESPACE'):
+def tab_origin(tab_id):
+    return request('tab-origin', {'tab_id': str(tab_id)})
+
+
+def portal_access(tab_id, action):
+    if action not in {'inspect', 'enter', 'upgrade'}:
+        raise ValueError('未知的财务门户操作')
+    result = request('portal-access', {'tab_id': str(tab_id), 'action': action})
+    if not isinstance(result, str):
+        raise BridgeUnavailable('财务门户回执格式错误')
+    return result
+
+
+def evaluate(source, tab_id=None, *, timeout=20, access=False, expected_window_id=None, expected_epoch=None):
+    if os.environ.get('REIMBURSEMENT_EDGE_TAB_NAMESPACE') and expected_window_id is None:
+        # 已登记整批流程的工作页绑定：经原生主机核对同一连接身份后执行固定源码。
         from native_finance_bridge import evaluate as native_evaluate
         from finance_backend import native_target
         return native_evaluate(source, tab_id, timeout=timeout, access=access, **native_target())
@@ -142,11 +176,8 @@ def evaluate(source, tab_id=None, *, timeout=20, access=False):
         raise ValueError('须明确合法数字标签ID')
     arguments = {'tab_id': str(tab_id) if tab_id is not None else None,
                  'source': source, 'scope': 'access' if access else 'finance'}
-    if os.environ.get('REIMBURSEMENT_EDGE_TAB_NAMESPACE'):
-        from registered_bridge import target_binding
-        current, target = target_binding(tab_id, os.environ['REIMBURSEMENT_EDGE_TAB_NAMESPACE'],
-                                         os.environ.get('REIMBURSEMENT_EDGE_WINDOW_ID'))
-        arguments.update(target, expected_epoch=current['epoch'])
+    if expected_window_id is not None:
+        arguments.update(expected_window_id=expected_window_id, expected_epoch=expected_epoch)
     result = request('evaluate', arguments, timeout=timeout)
     if not isinstance(result, str):
         raise BridgeUnavailable('Windows财务桥返回值不是原生字符串')

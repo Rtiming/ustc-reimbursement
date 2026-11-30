@@ -16,7 +16,7 @@ def sources(service,cid,index):
     m=checked(binding)
     if m.get('schema')!='ustc-nonvat-receipts-v1'or m.get('case_id')!=cid or type(index)is not int or not 0<=index<len(m['entries']):raise ValueError('非税凭据清单或索引不符')
     entry=m['entries'][index]
-    if(entry.get('evidence_kind')not in {'other_receipt','fiscal_receipt'}or entry.get('amount_basis_confirmed')is not True
+    if(entry.get('evidence_kind')not in {'other_receipt','fiscal_receipt','application_receipt_user_confirmed','overseas_receipt'}or entry.get('amount_basis_confirmed')is not True
        or not isinstance(entry.get('description'),str)or not entry['description'].strip()or not re.fullmatch(r'\d+\.\d{2}',entry.get('amount',''))or float(entry['amount'])<=0):raise ValueError('只录入已核金额的正式收据，不把申请/应缴回执当实缴凭据')
     files=entry.get('source_files',[])
     if not 1<=len(files)<=10:raise ValueError('每组需1至10份已核原件')
@@ -26,6 +26,30 @@ def sources(service,cid,index):
         if(path.suffix.lower()not in {'.pdf','.jpg','.jpeg','.png'}or sha(path)!=f['sha256']or path.stat().st_size!=f['size']or not 0<f['size']<=5242880
            or f['sha256']in seen or any(x in f['name']for x in '&|\r\n')or Path(f['name']).suffix.lower()!=path.suffix.lower()):raise ValueError('原件SHA/大小/扩展名或唯一性不符')
         seen.add(f['sha256'])
+    if entry['evidence_kind']=='overseas_receipt':
+        # 境外平台收据/账单（D0011）：金额口径、牌价重算及必备原件由独立模块复核。
+        try:
+            from overseas_receipts import validate_entry
+        except ModuleNotFoundError:
+            # 境外收据清单模块暂仅维护者内部使用，未随公开包分发。
+            raise ValueError('境外收据凭据清单当前版本未提供；请按普通其他票据办理或联系维护者') from None
+        validate_entry(entry)
+    if entry['evidence_kind']=='application_receipt_user_confirmed':
+        # 仅接本案明确授权的申请回执；事实来源和附件类型保留，不把回执改写为实缴票据。
+        authority=entry.get('user_confirmation')
+        if not isinstance(authority,dict) or authority!=case.get('material_context',{}).get('passport_application_receipt_authority'):
+            raise ValueError('申请回执须绑定本案用户确认和原件的正式依据')
+        service.material_path(str(Path(authority['path']).resolve().parent))
+        confirmation=checked(authority)
+        if (confirmation.get('schema')!='ustc-user-confirmed-application-receipt-v1'
+            or confirmation.get('case_id')!=cid or confirmation.get('expense_id')!=entry.get('id')
+            or confirmation.get('amount')!=entry['amount'] or confirmation.get('paid_user_confirmed') is not True
+            or confirmation.get('not_official_payment_receipt') is not True
+            or not isinstance(confirmation.get('user_text'),str) or not confirmation['user_text'].strip()
+            or len(files)!=1 or confirmation.get('source_sha256')!=files[0]['sha256']
+            or confirmation.get('source_path')!=files[0]['path'] or confirmation.get('name') not in entry.get('people',[])
+            or '申请' not in entry['description'] or '用户确认已缴' not in entry['description']):
+            raise ValueError('申请回执须与用户明确确认、人员、金额、原件和真实描述一致')
     return paths,binding,entry
 
 def command(service,request,folder):
@@ -34,7 +58,7 @@ def command(service,request,folder):
     if action=='nonvat-select':return selection_command(service,request,folder)
     if action in {'nonvat-save','nonvat-readback','nonvat-recover'}:return entry_command(service,request,folder)
     if action not in {'nonvat-inspect','allowance-inspect'}or set(p)-{'action','tab_id'}or request['execute']:raise ValueError('补充录入检查只接固定类型和已核tab')
-    _,paths=service.resolve(request['case_id']);form=read(paths['form']);who=form.get('expected_userid')or os.environ.get('REIMBURSEMENT_EXPECTED_USERID')
+    _,paths=service.resolve(request['case_id']);form=read(paths['form']);who=request.get('account_userid')or form.get('expected_userid')or os.environ.get('REIMBURSEMENT_EXPECTED_USERID')
     if not re.fullmatch(r'[A-Za-z0-9]{2,40}',who or '')or not re.fullmatch(r'\d+',p.get('tab_id','')):raise ValueError('须明确本案账号和tab')
     from finance_http import source
     adapter=folder/'supplement-adapter.js';adapter.write_text(source('travel')+'\n'+(ROOT/'tools/finance_supplement_api.js').read_text());adapter.chmod(0o600)
@@ -67,7 +91,7 @@ def entry_command(service,request,folder):
     if not request['execute']:raise ValueError('凭据保存须execute=true；nonvat-inspect先核原生合同')
     paths,binding,entry=sources(service,cid,p.get('start',0));form=read(paths['form'])
     if form.get('serial')or form.get('review',{}).get('workflow_started'):raise ValueError('此入口仅未建单案件，不追加到未知流程')
-    who=form.get('expected_userid')or os.environ.get('REIMBURSEMENT_EXPECTED_USERID')
+    who=request.get('account_userid')or form.get('expected_userid')or os.environ.get('REIMBURSEMENT_EXPECTED_USERID')
     if not re.fullmatch(r'[A-Za-z0-9]{2,40}',who or '')or os.environ.get('REIMBURSEMENT_EXPECTED_USERID')not in {None,who}:raise ValueError('当前账号与凭据案件不符')
     _,manifest=service.resolve(cid)
     if any(x.get('entry_id')==entry['id']for x in read(paths['invoices']).get('native_nonvat_entries',[])):raise ValueError('本组已登记原生GUID，不重复录入')
@@ -102,9 +126,12 @@ def browser(c,method,path,extra=None):
     from registered_page_owner import RegisteredPageOwner
     path=Path(path);script=path.with_suffix('.js')
     if script.exists():raise ValueError('已有原凭据步骤，只恢复原marker，不重放')
-    script.write_text(script_text(c,method,extra));script.chmod(0o600)
+    with script.open('x', encoding='utf-8', newline='\n') as stream:
+        stream.write(script_text(c,method,extra))
+    script.chmod(0o600)
     RegisteredPageOwner.before_child_dispatch(c['tab_id'])
-    subprocess.run([sys.executable,str(ROOT/'tools/edge_runtime.py'),str(script),'--output',str(path),'--tab-id',c['tab_id'],'--operation-kind','write'if method=='reimbursementNonvatWrite'else'read','--quiet'],check=False)
+    budget=60 if method in {'reimbursementNoteFilesReuseVerified','reimbursementNoteFilesProgress','reimbursementNoteFilesRead'}else 45
+    subprocess.run([sys.executable,str(ROOT/'tools/edge_runtime.py'),str(script),'--output',str(path),'--tab-id',c['tab_id'],'--operation-kind','write'if method=='reimbursementNonvatWrite'else'read','--timeout',str(budget),'--quiet'],check=False)
     value=read(path)
     if value.get('phase')!='script_completed'or value.get('result',{}).get('ok')is not True:raise ValueError('原凭据步骤未确认：'+str(value.get('error')or value.get('result',{}).get('error')))
     return value
@@ -129,12 +156,24 @@ def selection_command(service,request,folder):
     who=f.get('expected_userid')or os.environ.get('REIMBURSEMENT_EXPECTED_USERID')
     if not re.fullmatch(r'[A-Za-z0-9]{2,40}',who or '')or any(checked(row['input'])['expected_userid']!=who for row in rows):raise ValueError('凭据冻结选择须同一个明确账号')
     from validate_config import money
+    current=read(paths['invoices']);vat=[];vat_binding=None
+    if current.get('native_selection'):
+        from finance_native_create import verified_vat_selection
+        if current.get('manual_nonvat_selection')or any(t.get('source_kind')=='nonvat'for t in current.get('selected_invoices',[])):
+            raise ValueError('已合并其他凭据，不重复选择')
+        verified_vat_selection(paths,cid,who);vat=current['selected_invoices']
+        before=folder/'vat-selection-before.json';frozen(before,current)
+        vat_binding={'manifest':ref(before),'tickets':vat}
+    receipt_amount=sum((money(r['amount'])for r in rows),money('0'))
+    vat_amount=sum((money(t['amount'])for t in vat),money('0'))
     if(len(rows)!=len(manifest['entries'])or {r['entry_id']for r in rows}!={r['id']for r in manifest['entries']}or
-       sum((money(r['amount'])for r in rows),money('0'))!=money(f['amount'])):raise ValueError('原收据组数/金额与本次申请范围未闭合')
+       receipt_amount+vat_amount!=money(f['amount'])or vat and f.get('expected_invoice_count')!=len(vat)+len(rows)):
+        raise ValueError('原收据组数/金额与本次申请范围未闭合')
     from finance_http import source
     adapter=folder/'supplement-adapter.js';adapter.write_text(source('travel')+'\n'+(ROOT/'tools/finance_supplement_api.js').read_text());adapter.chmod(0o600)
-    c={'case_id':cid,'expected_userid':who,'expected_amount':f['amount'],'tab_id':p['tab_id'],'adapter':ref(adapter),
+    c={'case_id':cid,'expected_userid':who,'expected_amount':str(receipt_amount),'tab_id':p['tab_id'],'adapter':ref(adapter),
        'pool_contracts':read(ROOT/'data/finance_business_contracts.json')['domains']['invoices'],'entries':rows,'acknowledgements':proofs,'source_manifest':binding,'bundle':str(paths['form'].parent/'operator.json')}
+    if vat_binding:c.update(vat_selection=vat_binding,claim_amount=f['amount'])
     path=folder/'supplement-input.json';frozen(path,c)
     return[service.python,str(ROOT/'tools/finance_supplement.py'),'--input',str(path),'--output',str(folder/'output.json'),'--select']
 
@@ -144,27 +183,43 @@ def select_entries(path,output):
     c=read(path);_,paths=bundle(c['bundle']);rows,proofs=entry_proofs(paths)
     if rows!=c['entries']or proofs!=c['acknowledgements']:raise ValueError('原凭据登记在选择期间变化')
     checked(c['source_manifest']);r=browser(c,'reimbursementNonvatSelection',output)['result'];proof=ref(output)
-    m=read(paths['invoices']);form=read(paths['form']);originals={}
+    m=read(paths['invoices']);form=read(paths['form']);vat=[]
+    if c.get('vat_selection'):
+        from finance_native_create import verified_vat_selection
+        before=checked(c['vat_selection']['manifest'])
+        if m!=before or form['amount']!=c['claim_amount']:raise ValueError('合并选择期间原增值税选择或金额改变')
+        verified_vat_selection(paths,c['case_id'],c['expected_userid']);vat=c['vat_selection']['tickets']
+        if vat!=m['selected_invoices']:raise ValueError('增值税选择来源改变')
+    originals={f['sha256']:f for f in m['original_files']}if vat else{}
     for row in rows:
         for f in row['source_files']:originals.setdefault(f['sha256'],{'path':f['path'],'sha256':f['sha256'],'source_kind':'nonvat','invoice_number_candidates':[]})
-    selected=[{'guid':row['t.tk_guid'],'number':'','type':'MULTITK','source_kind':'nonvat','receipt_reference':entry['entry_id'],'amount':entry['amount'],'source_sha256':entry['source_files'][0]['sha256'],'native_row':row}for entry,row in zip(rows,r['selected_rows'])]
-    m.update(original_files=list(originals.values()),selected_invoices=selected,expected_count=len(selected),expected_amount=c['expected_amount'],expected_userid=c['expected_userid'],
+    selected=vat+[{'guid':row['t.tk_guid'],'number':'','type':'MULTITK','source_kind':'nonvat','receipt_reference':entry['entry_id'],'amount':entry['amount'],'source_sha256':entry['source_files'][0]['sha256'],'native_row':row}for entry,row in zip(rows,r['selected_rows'])]
+    if len({t['guid']for t in selected})!=len(selected):raise ValueError('合并凭据GUID重复')
+    m.update(original_files=list(originals.values()),selected_invoices=selected,expected_count=len(selected),expected_amount=c.get('claim_amount',c['expected_amount']),expected_userid=c['expected_userid'],
              selection_requires_review=False,manual_nonvat_selection={'schema':'ustc-native-nonvat-selection-v1','readback':proof,'input':ref(path)})
     form['expected_invoice_count']=len(selected);atomic_json(paths['invoices'],m);atomic_json(paths['form'],form)
-    frozen(Path(output).parent/'nonvat-selection-local-binding.json',{'ok':True,'case_id':c['case_id'],'count':len(selected),'amount':c['expected_amount'],'readback':proof,'system_write':False});return 0
+    frozen(Path(output).parent/'nonvat-selection-local-binding.json',{'ok':True,'case_id':c['case_id'],'count':len(selected),'amount':c.get('claim_amount',c['expected_amount']),'readback':proof,'system_write':False});return 0
 
 def creation_selection(paths,case,who):
     from validate_config import money
     m=read(paths['invoices']);form=read(paths['form']);binding=m['manual_nonvat_selection'];c=checked(binding['input']);r=checked(binding['readback'])
     rows,proofs=entry_proofs(paths)
+    vat=[];verified_vat=[]
+    if c.get('vat_selection'):
+        from finance_native_create import verified_vat_selection
+        before=checked(c['vat_selection']['manifest']);vat=c['vat_selection']['tickets']
+        if(before.get('case_id')!=case or before.get('native_selection')!=m.get('native_selection')or before.get('selected_invoices')!=vat
+           or c.get('claim_amount')!=form['amount']):raise ValueError('合并票据的增值税冻结来源不同')
+        verified_vat=verified_vat_selection(paths,case,who,vat)
     if(c['case_id']!=case or c['expected_userid']!=who or c['entries']!=rows or c['acknowledgements']!=proofs or
        r.get('phase')!='script_completed'or r['result'].get('ok')is not True or r['result'].get('complete')is not True or
        r['result'].get('action')!='nonvat-selection'or r['result'].get('case_id')!=case or r['result'].get('expected_userid')!=who or
-       form['expected_invoice_count']!=len(rows)or money(c['expected_amount'])!=money(form['amount'])):raise ValueError('非税凭据完整选择及原始回执不符')
+       form['expected_invoice_count']!=len(rows)+len(vat)or m.get('expected_count')!=form['expected_invoice_count']or money(m['expected_amount'])!=money(form['amount'])
+       or money(c['expected_amount'])+sum((money(t['amount'])for t in vat),money('0'))!=money(form['amount'])):raise ValueError('非税凭据完整选择及原始回执不符')
     expected=[{'guid':row['t.tk_guid'],'number':'','type':'MULTITK','source_kind':'nonvat','receipt_reference':entry['entry_id'],'amount':entry['amount'],'source_sha256':entry['source_files'][0]['sha256'],'native_row':row}for entry,row in zip(rows,r['result']['selected_rows'])]
-    if m['selected_invoices']!=expected:raise ValueError('非税凭据选择被修改')
+    if m['selected_invoices']!=vat+expected:raise ValueError('非税凭据选择被修改')
     checked(c['source_manifest'])
-    return expected
+    return verified_vat+expected
 
 def save_entry(path,output):
     from operator_support import bundle

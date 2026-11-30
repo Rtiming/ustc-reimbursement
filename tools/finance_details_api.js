@@ -3,7 +3,7 @@ async function reimbursementDetailsApi(c) {
   const stateSlot='__ustcDetailsPdfApiV1',requests=[],started=performance.now();let current=null;
   const http=createReimbursementHttp(c.expected_userid,{prefix:'DETAILS_API',requests,timeout:30000,
     allowed:['definition','button','printDocument','detailsTemplate'],phase:()=>current?.phase||'preparing'});
-  const hash=async bytes=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(n=>n.toString(16).padStart(2,'0')).join('');
+  const hash=ReimbursementPageContract.sha256;
   const textHash=text=>hash(new TextEncoder().encode(text));
   const definitionHash=d=>textHash(JSON.stringify(ReimbursementNativeForm.canonical(Object.fromEntries(['wins','funcs','funcMap','actMap'].map(k=>[k,d[k]])))));
   if (!/^\d+$/.test(c.serial)||!c.case_id||typeof c.expected_summary!=='string'||!c.expected_summary||!/^\d+\.\d{2}$/.test(c.expected_amount)) throw Error('DETAILS_API_CASE_BINDING');

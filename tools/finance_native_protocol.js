@@ -68,5 +68,21 @@ const ReimbursementNativeProtocol = (() => {
     for (const [key, v] of Object.entries(parsed.updates)) context[(key.startsWith('0-') ? '' : 'WF_YBX$') + key] = v;
     return parsed;
   }
-  return Object.freeze({parameters, command, response, applyResponse});
+  async function boundCall(http, check, procs, context, types = {}) {
+    command(check, procs, context, types);
+    if (procs.length > 1) throw Error('NATIVE_PROTOCOL_BOUND_SINGLE_PROCEDURE');
+    const call = spec => http.post('common_callProc.action', {
+      procName: spec.split(':')[0].slice(1), userData: JSON.stringify(context), projid: 'WF_YBX'
+    }, 'text');
+    if (check && check !== 'escape') {
+      // 检查函数与存储过程是不同的原生类型。只运行检查、无proc的按钮协议；
+      // 真正保存仍用显式userData绑定的单一过程，不由页面当前单据决定。
+      const raw = await http.post('commonUpdate_responseButtonEvent.action',{
+        cmd:command(check,[],context,types),projid:'WF_YBX',userContext:JSON.stringify(context),async:false
+      },'text'), parsed = response(raw, []);
+      if (!parsed.accepted) return raw;
+    }
+    return procs.length ? call(procs[0]) : 'pass';
+  }
+  return Object.freeze({parameters, command, response, applyResponse, boundCall});
 })();

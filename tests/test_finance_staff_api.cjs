@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const{webcrypto,createHash}=require('node:crypto');
-const source=['finance_http.js','finance_native_protocol.js','finance_native_form.js','finance_staff_api.js'].map(n=>fs.readFileSync(path.join(__dirname,'../tools',n),'utf8')).join('\n');
+const source=['finance_page_contract.js','finance_http.js','finance_native_protocol.js','finance_native_form.js','finance_staff_api.js'].map(n=>fs.readFileSync(path.join(__dirname,'../tools',n),'utf8')).join('\n');
 function canonical(v){return Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;}
 function fixture(mode='ok'){
  const definition={wins:[],funcs:[{funcno:60,formFields:[{id:'t-lc_accepter',Events:[{proc:'@fixture_lookup|fixture'}]}]}],funcMap:{},actMap:{}};
@@ -22,6 +22,6 @@ function fixture(mode='ok'){
  const f=fixture(),byId=await f.call('T100');assert.deepEqual(JSON.parse(JSON.stringify(byId.person)),{id:'T100',name:'Fixture'});assert.equal(byId.system_write,false);
  assert.equal((await f.call('T999')).found,false);assert.deepEqual(f.data,f.before);
  for(const mode of ['identity','drift','extra','extra_format'])await assert.rejects(()=>fixture(mode).call('T100'));
- for(const q of ['x;save()','*','PB00','SA00','','Fixture','杨小鹏']){const bad=fixture();await assert.rejects(()=>bad.call(q));assert.equal(bad.calls.length,0);}
+ for(const q of ['x;save()','*','PB00','SA00','','Fixture','张示例']){const bad=fixture();await assert.rejects(()=>bad.call(q));assert.equal(bad.calls.length,0);}
  console.log('staff lookup: pinned definition, fixed lookup, immutable context, unknown identity/response rejection passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

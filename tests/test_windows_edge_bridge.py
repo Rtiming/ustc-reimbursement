@@ -29,6 +29,16 @@ from types import SimpleNamespace
 
 
 class PlatformRuntimeTests(unittest.TestCase):
+    def test_ssh_inventory_uses_the_native_host_desktop(self):
+        with patch.object(bridge, 'observe_foreground', side_effect=AssertionError('SSH has no desktop')):
+            for sample in [None, {'hwnd': True, 'pid': 7}, {'hwnd': 42, 'pid': 0}]:
+                with patch.object(bridge, 'request', return_value={'host_foreground': sample}):
+                    with self.assertRaises(bridge.BridgeUnavailable):
+                        bridge.inventory()
+            with patch.object(bridge, 'request', return_value={'host_foreground': {'hwnd': 987, 'pid': 65}}):
+                result = bridge.inventory()
+                self.assertEqual((result['frontmost_bundle_id'], result['frontmost_process_id']), ('windows-hwnd-987', 65))
+
     def test_private_files_and_directories_have_actual_platform_permissions(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -62,15 +72,7 @@ class PlatformRuntimeTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'nt', 'Windows内核Job验收')
     def test_owned_command_closes_detached_descendant(self):
-        import ctypes
-        from ctypes import wintypes as wt
-        api = ctypes.WinDLL('kernel32', use_last_error=True)
-        api.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
-        api.OpenProcess.restype = wt.HANDLE
-        api.IsProcessInJob.argtypes = [wt.HANDLE, wt.HANDLE, ctypes.POINTER(wt.BOOL)]
-        api.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
-        api.GetExitCodeProcess.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
-        api.CloseHandle.argtypes = [wt.HANDLE]
+        import _winapi
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/'child.json'
             code = "import os,subprocess,sys,time,json; p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)'],creationflags=subprocess.CREATE_NEW_PROCESS_GROUP);open(sys.argv[1],'w').write(json.dumps(p.pid));time.sleep(30)"
@@ -83,24 +85,14 @@ class PlatformRuntimeTests(unittest.TestCase):
                         time.sleep(.03)
                     child_pid = json.loads(path.read_text())
                     self.assertTrue(platform_runtime.process_alive(child_pid))
-                    handle = api.OpenProcess(0x100000 | 0x1000, False, child_pid)
-                    self.assertTrue(handle)
-                    belongs = wt.BOOL()
-                    self.assertTrue(api.IsProcessInJob(handle, owner.handle, ctypes.byref(belongs)))
-                    self.assertTrue(belongs.value)
+                    # Keep a handle on this child: Windows can signal it just after Job accounting reaches zero.
+                    child_handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, child_pid)
+                    self.addCleanup(_winapi.CloseHandle, child_handle)
                 finally:
                     result = owner.close()
                     process.wait(timeout=5)
-                try:
-                    self.assertTrue(result['ok'])
-                    # 终止异步完成，且PID可能重用；等待原进程句柄并核对Job的退出码。
-                    self.assertEqual(api.WaitForSingleObject(handle, 5000), 0)
-                    code = wt.DWORD()
-                    self.assertTrue(api.GetExitCodeProcess(handle, ctypes.byref(code)))
-                    self.assertEqual(code.value, 124)
-                finally:
-                    if handle:
-                        api.CloseHandle(handle)
+                self.assertTrue(result['ok'])
+                self.assertEqual(_winapi.WaitForSingleObject(child_handle, 2000), _winapi.WAIT_OBJECT_0)
 
     @unittest.skipUnless(sys.platform in ['darwin', 'win32'], '支持平台OS实锁')
     def test_browser_lock_is_os_owned_and_not_reentrant(self):

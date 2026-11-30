@@ -257,6 +257,14 @@ def acknowledge(paths, receipt, note, outcome):
     previous = json.loads(lock.read_text(encoding='utf-8'))
     if outcome not in ['saved', 'staged', 'not_applied', 'needs_correction']:
         raise ValueError('未知回读结果')
+    if previous.get('operation')=='invoice:create-draft'and previous.get('verification',{}).get('schema')=='ustc-native-create-v1':
+        from finance_native_create import verify_initialization_stopped
+        if not note.strip():raise ValueError('须核对原初始化响应和未绑定票据')
+        verified,before_manifest=verify_initialization_stopped(paths,previous,json.loads(Path(receipt).read_text()),outcome)
+        previous.update(readback_receipt=str(Path(receipt).resolve()),operator_checked_note=note,outcome=outcome,status='operator_readback_recorded',native_creation_not_dispatched=verified)
+        output=Path(previous['output_directory'])/'operator_readback_ack.json';write_json(output,previous)
+        write_json(paths['invoices'],before_manifest);lock.unlink()
+        return {'ok':True,'pending_cleared':True,'system_write':False,**verified}
     if previous.get('verification',{}).get('schema')=='ustc-approver-step-v1':
         from finance_approver_batch import verify_ack as verify_approver_ack
         if not note.strip():raise ValueError('须按原角色、操作者、意见和金额核对审批结果')
@@ -342,16 +350,18 @@ def acknowledge(paths, receipt, note, outcome):
         state=json.loads(paths['state'].read_text());state['last_native_submission_options']={'readback_receipt':str(Path(receipt).resolve()),**verified}
         write_json(paths['state'],state);lock.unlink()
         return {'ok':True,'system_write':False,'pending_cleared':True,'acknowledgement':str(output),**verified}
-    if previous.get('operation') in {'invoice:http-cleanup','invoice:http-reidentify'}:
+    if previous.get('operation') in {'invoice:http-cleanup','invoice:http-reidentify','invoice:http-release'}:
         if outcome not in {'saved','not_applied','needs_correction'} or not note.strip():raise ValueError('HTTP清理只接受完整回读后的saved/not_applied及检查说明')
         from finance_native_retry import verify_ack as verify_cleanup_ack
         verified=verify_cleanup_ack(previous,receipt,outcome)
         previous.update(readback_receipt=str(Path(receipt).resolve()),operator_checked_note=note,
-                        outcome=outcome,status='operator_readback_recorded',native_cleanup_readback=verified)
+                        outcome=outcome,status='operator_readback_recorded')
+        action = previous['operation'].split('http-', 1)[1]
+        previous['native_release_readback' if action == 'release' else 'native_cleanup_readback'] = verified
         output=Path(previous['output_directory'])/'operator_readback_ack.json'
         write_json(output,previous)
         state=json.loads(paths['state'].read_text(encoding='utf-8'))
-        state['last_native_reidentify' if previous['operation']=='invoice:http-reidentify' else 'last_native_cleanup']={'readback_receipt':str(Path(receipt).resolve()),**verified}
+        state['last_native_'+action]={'readback_receipt':str(Path(receipt).resolve()),**verified}
         write_json(paths['state'],state)
         lock.unlink()
         return {'ok':True,'system_write':False,'pending_cleared':True,'acknowledgement':str(output),**verified}
@@ -359,7 +369,8 @@ def acknowledge(paths, receipt, note, outcome):
         from finance_remuneration_save import verify_saved
         verify_saved(previous,json.loads(Path(receipt).read_text()),outcome)
     is_upload = previous['operation'].startswith('upload:') or previous['operation'] == 'invoice:save-upload'
-    if outcome == 'staged' and previous['operation'] not in ['submission:options', 'submission:next', 'expense_amount:open', 'expense_amount:return'] and not previous['operation'].startswith('upload:'):
+    native_partial_basic=previous.get('operation')=='step:basic'and previous.get('verification',{}).get('schema')=='ustc-native-stage-v1'
+    if outcome == 'staged' and previous['operation'] not in ['submission:options', 'submission:next', 'expense_amount:open', 'expense_amount:return'] and not previous['operation'].startswith('upload:')and not native_partial_basic:
         raise ValueError('staged只用于提交前合同、打印选项和原生下一步，不能冒充最终提交')
     read = json.loads(Path(receipt).read_text(encoding='utf-8'))
     r = read.get('result', {})
@@ -376,6 +387,14 @@ def acknowledge(paths, receipt, note, outcome):
         previous.update(outcome=outcome,status='operator_readback_recorded',readback_receipt=str(Path(receipt).resolve()),native_nonvat_readback=verified,operator_checked_note=note)
         write_json(Path(previous['output_directory'])/'operator_readback_ack.json',previous);lock.unlink()
         return {'ok':True,'native_nonvat_readback':verified,'financial_claim_created':False}
+    if previous.get('verification',{}).get('schema')=='ustc-note-files-v1':
+        from finance_note_files import verify_ack as verify_note_files_ack
+        if not note.strip():raise ValueError('须核对辅助材料原字节、原单及其他字段')
+        verified=verify_note_files_ack(paths,previous,read,outcome)
+        previous.update(outcome=outcome,status='operator_readback_recorded',readback_receipt=str(Path(receipt).resolve()),native_note_files_readback=verified,operator_checked_note=note)
+        output=Path(previous['output_directory'])/'operator_readback_ack.json';write_json(output,previous)
+        state=json.loads(paths['state'].read_text());state['last_note_files_readback']={**verified,'receipt':str(Path(receipt).resolve())};write_json(paths['state'],state);lock.unlink()
+        return {'ok':True,'pending_cleared':True,'native_note_files_readback':verified,'financial_claim_created':False}
     native_stage_result = None
     if previous.get('verification', {}).get('schema') == 'ustc-native-stage-v1':
         from finance_native_stage import verify_ack
@@ -569,11 +588,12 @@ def render_document(source, destination):
     return receipt
 
 
-def guard_step(c, stage):
+def guard_step(c, stage, *, notes_item=False):
     if c.get('system_mode')=='remuneration'and stage not in {'basic','funding'}:raise ValueError('薪酬仅复用基本信息和经费阶段；其余走原生薪酬核对，不重复普通转卡')
     if c.get('review', {}).get('workflow_started'):
         raise ValueError('已有流程；当前入口禁止重新按草稿填写。按总览处理材料和本人审核；明确变更任务另按实际环节续办')
-    if stage == 'notes' and c.get('explanations', {}).get('record_only'):
+    # 学校确认页弹出的特殊事项说明逐项定稿、必须填写，不受总体说明“只留档”限制。
+    if stage == 'notes' and not notes_item and c.get('explanations', {}).get('record_only'):
         raise ValueError('本案说明只留档；没有说明同步授权，不能自动改record_only')
     if stage == 'no-contract' and c.get('contract', {}).get('exists') is not False:
         raise ValueError('没有确认无合同；有合同按真实采购业务关联合同与附件')
@@ -820,13 +840,25 @@ def main():
             same_binding = args.command == 'bind-serial' and all(x.get('serial') in [None,args.serial] for x in [c,m])
             if not same_binding: raise ValueError('已有单号，不能覆盖原件/选择关系/单号；按原案继续')
         if args.command == 'register-originals':
-            if m.get('original_files') or m.get('draft_creation_requested'): raise ValueError('已登记原件或已请求建单；先核对，不能覆盖')
+            retained=[];receipt_count=0
+            if m.get('draft_creation_requested'):raise ValueError('已请求建单，不能覆盖原件')
+            if m.get('original_files'):
+                if(m.get('selected_invoices')or m.get('native_selection')or m.get('manual_nonvat_selection')
+                   or (paths['state'].parent/'pending_write.json').exists()
+                   or any(r.get('source_kind')!='nonvat'for r in m['original_files'])):
+                    raise ValueError('已登记原件或选择关系；不能覆盖')
+                from finance_supplement import entry_proofs
+                receipts,_=entry_proofs(paths)
+                sources={f['sha256']:f for r in receipts for f in r['source_files']}
+                if set(sources)!={r['sha256']for r in m['original_files']}or any(sources[r['sha256']]['path']!=r['path']or hashlib.sha256(Path(r['path']).read_bytes()).hexdigest()!=r['sha256']for r in m['original_files']):
+                    raise ValueError('只追加到原件SHA完整核对的未选其他收据，不替换原件')
+                retained=m['original_files'];receipt_count=len(receipts)
             scan = json.loads(args.scan_result.read_text(encoding='utf-8'))
             rows, problems = [], []
             seen = set()
             for i, row in enumerate(scan.get('records', [])):
                 p = Path(row['path']).resolve(); digest = hashlib.sha256(p.read_bytes()).hexdigest()
-                if digest != row['sha256'] or digest in seen: raise ValueError('扫描后原件变化或字节重复：'+str(p))
+                if digest != row['sha256'] or digest in seen or any(r['sha256']==digest for r in retained): raise ValueError('扫描后原件变化或字节重复：'+str(p))
                 if p.suffix.lower() not in ['.pdf', '.ofd', '.png', '.jpg', '.jpeg']: raise ValueError('此格式不能自动上传：'+str(p))
                 seen.add(digest)
                 candidates = [x['value'] if isinstance(x, dict) else x for x in row['invoice_number_candidates']]
@@ -838,8 +870,8 @@ def main():
                 rows.append({'path': str(p), 'sha256': digest, 'invoice_number_candidates': candidates, 'ocr_issues': row['issues'], 'visual_check': 'not_reviewed', **metadata})
                 if row['issues']: problems.append({'index': i, 'path': str(p), 'issues': row['issues']})
             if not rows: raise ValueError('扫描结果没有原件')
-            m.update(original_files=rows, expected_count=len(rows)); write_json(paths['invoices'], m)
-            c['expected_invoice_count'] = len(rows); write_json(paths['form'], c)
+            m.update(original_files=rows+retained, expected_count=len(rows)+receipt_count); write_json(paths['invoices'], m)
+            c['expected_invoice_count'] = len(rows)+receipt_count; write_json(paths['form'], c)
             emit({'ok': True, 'count': len(rows), 'needs_review': problems, 'system_write': False, 'next': '一票一文件异常先核对；正常上传后用select-invoices核对当前发票池'}); return 0
         if args.command == 'select-invoices':
             if m.get('draft_creation_requested'):
@@ -883,6 +915,9 @@ def main():
             from finance_native_create import bind_created
             emit(bind_created(paths,args.receipt,args.serial));return 0
         r = read.get('result', read)
+        if r.get('reference_only')is True and r.get('domain')=='used_invoices':
+            from finance_native_create import bind_existing
+            emit(bind_existing(paths,args.receipt,args.serial));return 0
         if r.get('serial') != args.serial or r.get('projid') != 'WF_YBX' or r.get('ok') is not True or not m.get('draft_creation_requested'):
             raise ValueError('需要原建单请求及当前财务单据独立回读；列表中其他单号或创建请求不作依据')
         selected = m.get('selected_invoices', [])

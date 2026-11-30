@@ -11,5 +11,43 @@
   "native_source": "school W13, form.textselect, _3splitCardUnit, checkbankdtl_bxddr and chekbankdtl_byjson; checked 2026-10-28",
   "write_route": "stage/payments",
   "corporate_limits": "preserve existing complete identities; one new identity only into blank corporate rows, uniquely resolved native bank directory and native taxpayer field procedure; independent complete payment readback",
-  "card_limits": "one exact existing or currently unbound transaction; new selection requires zero previous card binding, available remaining amount, fixed native save, complete post-binding and final independent payment readback"
+  "card_limits": "one exact existing or currently unbound transaction; new selection requires zero previous card binding, available remaining amount, fixed native save, complete post-binding and final independent payment readback",
+  "native_serializer_sha256": "6e3db45fdead08b2496c01b2ecd715021a62357a77d8a4aa69b8f847e25b4bc4",
+  "before_load_procs": [
+    "`$876accca7d1d367285ef7ab5f8989804:#61-serialno#;#0-userinfo.username#;#0-userinfo.userid#"
+  ],
+  "before_load_return_fields": [
+    "0-pays",
+    "0-iscj",
+    "13-payremark",
+    "13-payremarklength",
+    "0-cgyw_count",
+    "0-allpay",
+    "BJSYS_PAYINFO",
+    "0-display_lrgwk",
+    "0-dd_amt"
+  ],
+  "before_load_empty_loan_reply_sha256": "14978d2133ec3ce30c848b8bacb1459401afc052e4c3da2fe1f678775df9ff01",
+  "draft_context_contract": {
+    "schema": "ustc-existing-draft-context-contract-v1",
+    "winno": "70",
+    "definition_sha256": "c31426ce3775d58f07f9019184341b7463f834b896e0930fe154f4e1016798d8",
+    "button": "A7BA7E97E3824560BBE4E9E832AF9379",
+    "funcno": "101",
+    "multifields": "t.serial_no",
+    "check_func": "`$76420f64daa42d7c8533169255bd8369:#101-t.serial_no#;#101-MultiRows#;#101-MultiCount#;#0-userinfo.userid#",
+    "procs": [
+      "`$5345d5dbd6d6e1cafc5b0c517505d95d:#101-t.serial_no#;#101-MultiRows#;#101-MultiCount#;#0-userinfo.username#;#0-userinfo.userid#",
+      "`$37c34dc41b18bf4ea72beb71388db560:#101-t.serial_no#;#101-MultiRows#;#101-MultiCount#;#0-userinfo.username#;#0-userinfo.userid#"
+    ]
+  },
+  "normalizers": {},
+  "history": [
+    {
+      "kind": "migration",
+      "date": "2026-11-29",
+      "baseline": "802aad0",
+      "conclusion": "沿用已固定的SHA及指纹口径，新增规范化声明和换版历史"
+    }
+  ]
 }

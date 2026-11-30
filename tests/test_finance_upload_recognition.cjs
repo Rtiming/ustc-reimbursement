@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),fs=require('fs'),vm=require('vm'),{webcrypto,createHash}=require('crypto');
-const source=fs.readFileSync('tools/finance_upload_recognition_api.js','utf8');
+const source=['finance_page_contract.js','finance_upload_recognition_api.js'].map(name=>fs.readFileSync('tools/'+name,'utf8')).join('\n');
 async function fixture(change={},responses){
  const f={name:'source.pdf',filecode:'a'.repeat(32),sha256:'b'.repeat(64),invoice_numbers:['9'.repeat(20)]};
  const row={'t.filesequcode':f.filecode,'t.show_filename':f.name,'t.show_err_msg':'','t.show_type':'PDF','t.show_status':'识别中','t.tk_filecode':f.filecode+'&source.pdf&.pdf&WF_YBX',...change.row};

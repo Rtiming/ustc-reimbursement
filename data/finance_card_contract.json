@@ -522,5 +522,14 @@
       "allowFold": "Y"
     }
   },
-  "native_source": "School W584/Q793 fixed unambiguous transaction query; checked 2026-10-29"
+  "native_source": "School W584/Q793 fixed unambiguous transaction query; checked 2026-10-29",
+  "normalizers": {},
+  "history": [
+    {
+      "kind": "migration",
+      "date": "2026-11-29",
+      "baseline": "802aad0",
+      "conclusion": "沿用已固定的SHA及指纹口径，新增规范化声明和换版历史"
+    }
+  ]
 }

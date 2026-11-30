@@ -85,7 +85,7 @@ def collect(root):
         image=step/'screen.jpg'
         if image.is_symlink() or not image.is_file() or digest(image)!=capture['sha256']:
             raise ValueError('付款截图SHA不符：'+str(step))
-        fields=extract_fields(json.loads(snapshot.read_text()))
+        fields=extract_fields(json.loads(snapshot.read_text()), capture.get('package'))
         bill=fields['bill']
         if not bill or not bill['transaction_ref']:continue
         key=bill['transaction_ref']

@@ -14,10 +14,11 @@ from urllib.parse import parse_qs, urlsplit
 from edge_runtime import browser_lock
 from finance_access import write
 from operator_support import stamp
+from platform_runtime import runtime_local
 from finance_backend import mac_native_enabled, mac_target, transport_identity, assert_original_transport
 
 ROOT = Path(__file__).resolve().parents[1]
-SESSIONS = ROOT / '.local' / 'finance_sessions'
+SESSIONS = runtime_local(ROOT) / 'finance_sessions'
 ENTRY = 'https://cwzh.ustc.edu.cn/YBX/main.jsp'
 EDGE_BUNDLE = 'com.microsoft.edgemac'
 

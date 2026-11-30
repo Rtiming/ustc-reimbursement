@@ -5,7 +5,7 @@ async function reimbursementCorporateBank(c,p){
   if([p.name,p.bank_name,p.bank_account].some(v=>typeof v!=='string'||v.includes('$|')||/[\x00-\x1f\x7f]/.test(v)))throw Error('CORPORATE_API_FIELD_SEPARATOR');
   const http=createReimbursementHttp(c.expected_userid,{prefix:'CORPORATE_API',requests,timeout:15000,allowed:['definition','gridDefinition','query']});
   const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
-  const hash=async v=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(canonical(v)))))].map(n=>n.toString(16).padStart(2,'0')).join('');
+  const hash=async v=>await ReimbursementPageContract.sha256(JSON.stringify(canonical(v)));
   const d=await http.post('loadDefinition.action?type=W',{winno:'56',projid:'WF_YBX'});
   if(await hash(Object.fromEntries(['wins','funcs','funcMap','actMap'].map(k=>[k,d[k]])))!==contract.definition_sha256)throw Error('CORPORATE_API_DEFINITION_CHANGED');
   const raw=await http.post('loadDefinition.action?type=Q',{funcNo:'80',projid:'WF_YBX'});
@@ -56,6 +56,13 @@ async function reimbursementCorporateResolve(c,built,binding,beforeDispatch){
   const raw=await built.http.post('common_callProc.action',{procName:contract.taxpayer_proc,userData:JSON.stringify(built.context),projid:'WF_YBX',idx:String(binding.row_index)},'text');
   const parsed=ReimbursementNativeProtocol.applyResponse(raw,built.context,['0-taxpayer_ord']);
   const ordinal=parsed.updates['0-TAXPAYER_ORD'];
+  const exempt=binding.non_taxpayer_reference,nullable=form.formFields.find(f=>f.fieldname==='t.taxpayer_ord')?.nullable===true;
+  if((ordinal===undefined||ordinal==='')&&nullable&&exempt?.schema==='ustc-paid-non-taxpayer-reference-v1'&&exempt.paid===true&&exempt.taxpayer_ord===''&&
+    exempt.name===binding.name&&exempt.account===binding.account&&exempt.bank_name===binding.bank_name){
+    rows[binding.row_index].TAXPAYER_ORD='';built.set('0-taxpayer_ord','');
+    return{state:'accepted',row_index:binding.row_index,taxpayer_ord:'',name:binding.name,account:binding.account,bank_name:binding.bank_name,
+      non_taxpayer_reference:exempt};
+  }
   if(!/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(ordinal||'')||ordinal==='0')throw Error('CORPORATE_API_NATIVE_TAXPAYER_UNAVAILABLE');
   rows[binding.row_index].TAXPAYER_ORD=ordinal;built.set('0-taxpayer_ord','');
   return {state:'accepted',row_index:binding.row_index,taxpayer_ord:ordinal,name:binding.name,account:binding.account,bank_name:binding.bank_name};

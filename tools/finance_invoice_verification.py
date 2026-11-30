@@ -245,7 +245,8 @@ def full_grid_http_script(grid, expected_userid, case_id='native-invoice-invento
     contracts=json.loads((ROOT/'data/finance_business_contracts.json').read_text())['domains']
     c={'case_id':case_id,'expected_userid':expected_userid,'action':action}
     if grid!='101':c['contracts']=contracts['invoices'if grid=='53'else'recognition']
-    return '(async()=>{'+source('business')+"\nconst c="+json.dumps(c,ensure_ascii=False)+",r=await reimbursementBusinessApi(c);if(!r.ok||!r.complete)throw Error('HTTP_INVENTORY_INCOMPLETE');return {...r,mode:'native_http_full_grid',projid:'WF_YBX',identity:{userid:c.expected_userid},scopeComplete:true,scope:r.account_scope,display_evidence:false,grids:[{funcno:"+json.dumps(grid)+",records:r.total_records,rowCount:r.rows.length,rows:r.rows,complete:true,allRecordsVisible:false,loading:false,display_evidence:false}]};})()"
+    release_page = ',release_page:reimbursementReleasePage()' if grid in ('53', '113') else ''
+    return '(async()=>{'+source('business')+"\nconst c="+json.dumps(c,ensure_ascii=False)+",r=await reimbursementBusinessApi(c);if(!r.ok||!r.complete)throw Error('HTTP_INVENTORY_INCOMPLETE');return {...r"+release_page+",mode:'native_http_full_grid',projid:'WF_YBX',identity:{userid:c.expected_userid},scopeComplete:true,scope:r.account_scope,display_evidence:false,grids:[{funcno:"+json.dumps(grid)+",records:r.total_records,rowCount:r.rows.length,rows:r.rows,complete:true,allRecordsVisible:false,loading:false,display_evidence:false}]};})()"
 
 def navigation(view, expected_userid=None):
     label = {'home': '返回首页', 'used': '已使用发票', 'recognition': '【点击查看明细】', 'pool': '返回', 'drafts':'草稿', 'in-progress':'审批中', 'awaiting-approval':'待我审批','all-bills':'全部报销单'}[view]

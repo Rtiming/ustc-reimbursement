@@ -8,47 +8,7 @@ ACTIONS = ['applicant-inspect','applicant-readback','applicant-recover','applica
 ACTIONS += ['workflow-inspect','applicant-prepare','workflow-readback','workflow-recover','options-recover']
 WRITE_ACTIONS = ['options', 'next', 'promise', 'department', 'applicant-agree']
 
-def view_plan(form, expected_userid, source):
-    """明细与列表导出复用同案绑定；最终批准仍明确关闭。
-
-    submit_authorized沿用原动作验证合同，调用者只执行固定查看/导出动作。
-    此计划不授予applicant-agree，也不替代打印的专属授权。
-    """
-    plan = {
-        'case_id': form['case_id'], 'serial': form['serial'], 'amount': form['amount'],
-        'summary': form['basic']['fields']['t-abst'],
-        'phone': form['basic']['fields']['t-req_mobile'],
-        'contract_exists': False, 'delegate_finance_print': False,
-        'submit_authorized': True, 'applicant_agreement_authorized': False,
-        'approval_opinion': '同意', 'expected_userid': expected_userid, 'source': source,
-    }
-    validate_plan(plan, form)
-    return plan
-
-def validate_plan(plan, form, *, require_submit_authority=True):
-    if any(plan.get(k) != form.get(k) for k in ['case_id', 'serial']) or money(plan['amount']) != money(form['amount']):
-        raise ValueError('提交计划案件、单号或金额不符')
-    if (require_submit_authority and plan.get('submit_authorized') is not True) or not plan.get('source'):
-        raise ValueError('提交须有本案用户明确授权')
-    if plan.get('summary') != form['basic']['fields']['t-abst'] or plan.get('phone') != form['basic']['fields']['t-req_mobile']:
-        raise ValueError('提交摘要或电话与本案已核验输入不符')
-    if form.get('contract', {}).get('exists') is not False or plan.get('contract_exists') is not False:
-        raise ValueError('本入口只支持已核对无合同的单据')
-    if form.get('delivery', {}).get('originals_required') is True and plan.get('delegate_finance_print') is not False:
-        raise ValueError('有原件交付必须不委托财务打印')
-    if 'expected_userid' in plan and not re.fullmatch(r'[A-Za-z0-9]{2,40}', plan['expected_userid'] or ''):
-        raise ValueError('提交账号必须是明确的原生工号')
-    if 'department_approvers' in plan:
-        choices = plan['department_approvers']
-        funding = form.get('funding', [])
-        if (not isinstance(choices, list) or len(choices) != len(funding)
-                or any(not isinstance(a, dict) or set(a) != {'project', 'id', 'name', 'source'}
-                       or a['project'] != f['code'] or not re.fullmatch(r'[A-Za-z0-9]{2,40}', a['id'] or '')
-                       or not all(isinstance(a[k], str) and a[k].strip() for k in ('name', 'source'))
-                       or (f.get('department_approver') and any(f['department_approver'].get(k) != a[k] for k in ('id', 'name')))
-                       for a, f in zip(choices, funding))):
-            raise ValueError('单位审批人计划须按本案经费逐项绑定原生工号、姓名和来源，不能覆盖已确认身份')
-    return {'ok': True, 'case_id': form['case_id'], 'serial': form['serial'], 'system_write': False}
+from submission_plan import view_plan, validate_plan, validate_action_plan
 
 def script(form, plan, action, manifest=None):
     if action in ('print-api-inspect','print-api-status'):
@@ -64,7 +24,7 @@ def script(form, plan, action, manifest=None):
         if not re.fullmatch(r'[A-Za-z0-9]{2,40}',plan.get('expected_userid') or ''):raise ValueError('系统打印须明确当前账号')
         if action not in ('system-print-read', 'system-print-status','detail-open','detail-continue','detail-return','grid-export-menu','grid-export-execute') and (plan.get('print_export_authorized') is not True or type(plan.get('include_invoice_attachments')) is not bool):
             raise ValueError('正式打印须明确本案导出授权及附件布尔选项')
-        source=Path(__file__).with_suffix('.js').read_text()+'\n'+(Path(__file__).parent/'system_print.js').read_text()
+        source=(Path(__file__).parent/'finance_page_contract.js').read_text()+'\n'+Path(__file__).with_suffix('.js').read_text()+'\n'+(Path(__file__).parent/'system_print.js').read_text()
         method={'detail-open':'details','detail-continue':'detailContinue','detail-return':'detailReturn','grid-export-menu':'exportMenu','grid-export-execute':'exportExecute','system-print-open':'open','system-print-choice':'choose','system-print-read':'read','system-print-status':'status','system-print-dismiss':'dismiss'}[action]
         args=json.dumps(form,ensure_ascii=False)+','+json.dumps(plan,ensure_ascii=False)
         return '(async()=>{\n'+source+'\nReimbursementSubmission.configure('+args+');ReimbursementSystemPrint.configure('+args+');return await ReimbursementSystemPrint.'+method+'();})()'
@@ -98,7 +58,7 @@ def script(form, plan, action, manifest=None):
         if total != money(manifest['expected_amount']) or total < money(form['amount']):
             raise ValueError('原发票票面合计不闭合或少于申请额')
         config['submission_invoice_face_total'] = str(total)
-    source = Path(__file__).with_suffix('.js').read_text()
+    source = (Path(__file__).parent/'finance_page_contract.js').read_text()+'\n'+Path(__file__).with_suffix('.js').read_text()
     if action == 'status':
         from finance_open_draft import navigation_script
         face = manifest.get('expected_amount') if isinstance(manifest, dict) and manifest.get('case_id') == form['case_id'] and manifest.get('serial') == form['serial'] else form['amount']

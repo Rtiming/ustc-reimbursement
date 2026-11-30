@@ -2,7 +2,7 @@
 async function reimbursementSupplementInspect(c) {
   const requests=[],http=createReimbursementHttp(c.expected_userid,{prefix:'SUPPLEMENT_API',requests,timeout:15000,
     allowed:['definition','gridDefinition','binding','button','procedure','query','formTemplate','printDocument']});
-  const hash=async value=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)))].map(n=>n.toString(16).padStart(2,'0')).join('');
+  const hash=ReimbursementPageContract.sha256;
   const definitions=[];
   for(const no of c.contracts[c.kind].windows){
     const d=await http.post('loadDefinition.action?type=W',{winno:no,projid:'WF_YBX'});
@@ -73,11 +73,19 @@ async function reimbursementSupplementInspect(c) {
   return report;
 }
 
+// 学校“其他票据”类型：境外平台收据选“国外票据”，其余沿用“其他发票”；票池摘要为“批/类型”。
+const NONVAT_RECEIPT_TYPES=Object.freeze({overseas_receipt:'国外票据'});
+const NONVAT_RECEIPT_ABSTRACTS=Object.freeze(['批/其他发票','批/国外票据']);
+function reimbursementNonvatType(kind){return NONVAT_RECEIPT_TYPES[kind]||'其他发票';}
+
 async function reimbursementNonvatPrepare(c){
-  if(c.entry.evidence_kind!=='other_receipt'&&c.entry.evidence_kind!=='fiscal_receipt'||!c.entry.amount_basis_confirmed||
+  const kind=c.entry.evidence_kind, application=kind==='application_receipt_user_confirmed';
+  if(!['other_receipt','fiscal_receipt','application_receipt_user_confirmed','overseas_receipt'].includes(kind)||!c.entry.amount_basis_confirmed||
     !/^\d+\.\d{2}$/.test(c.entry.amount)||!Array.isArray(c.entry.source_files)||!c.entry.source_files.length)throw Error('NONVAT_API_SOURCE');
+  if(application&&(!c.entry.description.includes('申请')||!c.entry.description.includes('用户确认已缴')||
+    !c.entry.user_confirmation||!/^[a-f0-9]{64}$/.test(c.entry.user_confirmation.sha256)||c.entry.source_files.length!==1))throw Error('NONVAT_API_SOURCE');
   const inspected=await reimbursementSupplementInspect(c);
-  if(!inspected.batch_catalog.some(x=>x.SELECT_KEY==='其他发票'))throw Error('NONVAT_API_RECEIPT_CATALOG');
+  if(!inspected.batch_catalog.some(x=>x.SELECT_KEY===reimbursementNonvatType(kind)))throw Error('NONVAT_API_RECEIPT_CATALOG');
   const raw=inspected.batch_defaults.tk_guid,guid=raw.trim();
   if(!/^[A-Fa-f0-9]{32}$/.test(guid)||inspected.batch_defaults.tk_type!=='MULTITK'||inspected.batch_defaults.tk_mod!=='MULTITKITEM')throw Error('NONVAT_API_NATIVE_TYPE');
   const pool=await reimbursementBusinessApi({...c,action:'invoices-list',contracts:c.pool_contracts});
@@ -87,7 +95,7 @@ async function reimbursementNonvatPrepare(c){
 }
 
 async function reimbursementNonvatWrite(c){
-  const key='__ustcNativeNonvatEntriesV1',hash=async bytes=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(n=>n.toString(16).padStart(2,'0')).join('');
+  const key='__ustcNativeNonvatEntriesV1',hash=ReimbursementPageContract.sha256;
   const requests=[],http=createReimbursementHttp(c.expected_userid,{prefix:'NONVAT_API',requests,timeout:30000,allowed:['definition','button']});
   if(!c.execute||!c.pending_registered||!/^[a-f0-9]{64}$/.test(c.token))throw Error('NONVAT_API_PENDING_REQUIRED');
   let registry=Object.getOwnPropertyDescriptor(window,key)?.value;
@@ -111,7 +119,7 @@ async function reimbursementNonvatWrite(c){
     const {data:context,set}=http.contextCopy();
     for(const f of native.form.formFields)set('752-'+f.fieldname,'');
     for(const [k,v]of Object.entries(s.defaults))set('0-'+k,v);
-    set('752-t.mxtype','其他发票');set('752-t.mtkitemprice',c.entry.amount);set('752-t.mtkitemnum','1');
+    set('752-t.mxtype',reimbursementNonvatType(c.entry.evidence_kind));set('752-t.mtkitemprice',c.entry.amount);set('752-t.mtkitemnum','1');
     set('752-t.mattachfile',s.files.map(f=>f.filecode+'&'+f.meta.name+'&.'+f.meta.name.split('.').at(-1)+'&WF_YBX').join('|'));
     const cmd=ReimbursementNativeProtocol.command(native.save.check_func,native.save.procs,context,native.form.typeMap);
     s.save_dispatched=true;s.phase='save_requested';
@@ -146,13 +154,14 @@ async function reimbursementNonvatReadback(c){
   if(saved.case_id!==c.case_id||saved.expected_userid!==c.expected_userid||saved.save_dispatched!==true||!Array.isArray(saved.files)||saved.files.length!==c.entry.source_files.length)throw Error('NONVAT_API_SAVE_BINDING');
   const pool=await reimbursementBusinessApi({...c,action:'invoices-list',contracts:c.pool_contracts}),rows=pool.rows.filter(r=>r['t.tk_guid']===saved.guid);
   if(!pool.complete||rows.length!==1||rows[0]['t.serial_no']||rows[0]['t.tk_type']!=='MULTITK'||ReimbursementHttpValues.moneyCents(rows[0]['t.tk_total_amt'])!==ReimbursementHttpValues.moneyCents(c.entry.amount))throw Error('NONVAT_API_POOL_READBACK:'+JSON.stringify(rows));
+  if(rows[0]['t.tk_code_abst']!=='批/'+reimbursementNonvatType(c.entry.evidence_kind))throw Error('NONVAT_API_TYPE_READBACK:'+rows[0]['t.tk_code_abst']);
   const source_readbacks=[];
   for(let i=0;i<saved.files.length;i++){
     const f=saved.files[i],source=c.entry.source_files[i];
     if(JSON.stringify(f.meta)!==JSON.stringify(source)||!/^[A-Fa-f0-9]{32}$/.test(f.filecode))throw Error('NONVAT_API_SOURCE_BINDING');
     const u=new URL('fileSystem_getAction.action',location.href);u.search=new URLSearchParams({seq:f.filecode,minFile:'0',type:'.'+source.name.split('.').at(-1),projid:'WF_YBX'});
     const response=await fetch(u.href,{credentials:'same-origin',redirect:'error',signal:AbortSignal.timeout(15000)}),bytes=new Uint8Array(await response.arrayBuffer());
-    const sha=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(n=>n.toString(16).padStart(2,'0')).join('');
+    const sha=await ReimbursementPageContract.sha256(bytes);
     source_readbacks.push({filecode:f.filecode,sha256:sha,verified:response.ok&&sha===source.sha256&&bytes.length===source.size});
   }
   return{ok:true,complete:true,action:'nonvat-readback',case_id:c.case_id,expected_userid:c.expected_userid,entry:c.entry,guid:saved.guid,
@@ -166,7 +175,7 @@ async function reimbursementNonvatSelection(c){
     const found=pool.rows.filter(row=>row['t.tk_guid']===entry.guid);
     if(found.length!==1)throw Error('NONVAT_API_SELECTION_GUID');
     const row=found[0];
-    if(row['t.serial_no']||!['','N','0'].includes(row['t.PC_Has_chosen'])||row['t.tk_type']!=='MULTITK'||row['t.tk_code_abst']!=='批/其他发票'||
+    if(row['t.serial_no']||!['','N','0'].includes(row['t.PC_Has_chosen'])||row['t.tk_type']!=='MULTITK'||!NONVAT_RECEIPT_ABSTRACTS.includes(row['t.tk_code_abst'])||
        row['t.tk_mod_flag']!=='NORMAL'||row['t.auth_rst_desc']!=='正常'||ReimbursementHttpValues.moneyCents(row['t.tk_total_amt'])!==ReimbursementHttpValues.moneyCents(entry.amount))throw Error('NONVAT_API_SELECTION_PROTECTED');
     return row;
   });
