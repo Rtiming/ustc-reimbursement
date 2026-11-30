@@ -14,6 +14,19 @@ function reimbursementExpandFormRows(form,rows){
   return result;
 }
 /* 固定业务HTTP入口；所有查询都绑定当前账号，分页完整性失败不返回完整清单。 */
+// 学校分页或明细连接偶尔逐字段重复同一票行；仅完全相同的行合并并计数，同GUID而字段不同的行保留，由调用方停止。
+function reimbursementCollapseIdenticalRows(listed) {
+  const seen = new Map(), rows = [];
+  let collapsed = 0;
+  for (const row of listed) {
+    const key = row['t.tk_guid'], text = JSON.stringify(row);
+    if (key && seen.get(key) === text) { collapsed++; continue; }
+    if (key && !seen.has(key)) seen.set(key, text);
+    rows.push(row);
+  }
+  return {rows, collapsed};
+}
+
 async function reimbursementBusinessApi(c) {
   'use strict';
   const requests = [], started = performance.now();
@@ -211,11 +224,11 @@ async function reimbursementBusinessApi(c) {
     // 对应官方日常入口BX_01_1_；清空可选筛选，不改变页面全局上下文或勾选状态。
     for (const field of ['61-has_chosen','61-trip_tkguids','0-ty_trip_id','0-tk_sx_id']) set(field, '');
     set('61-bx_jbxx_bx_type', '1');
-    const sections = await readSections(c.contracts), rows = sections[0].rows;
+    const sections = await readSections(c.contracts), {rows, collapsed} = reimbursementCollapseIdenticalRows(sections[0].rows);
     const ids = rows.map(r => r['t.tk_guid']);
-    if (ids.some(id => !id) || new Set(ids).size !== ids.length) throw Error('BUSINESS_API_POOL_DUPLICATE:' + JSON.stringify({records:ids.length,unique:new Set(ids).size,missing:ids.filter(id=>!id).length,duplicate_guids:[...new Set(ids.filter((id,i)=>ids.indexOf(id)!==i))].slice(0,10)}));
+    if (ids.some(id => !id) || new Set(ids).size !== ids.length) throw Error('BUSINESS_API_POOL_DUPLICATE:' + JSON.stringify({records:ids.length,unique:new Set(ids).size,missing:ids.filter(id=>!id).length,duplicate_guids:[...new Set(ids.filter((id,i)=>ids.indexOf(id)!==i))].slice(0,10),duplicate_rows:rows.filter(r=>ids.filter(id=>id===r['t.tk_guid']).length>1).slice(0,6).map(r=>Object.fromEntries(Object.entries(r).filter(([,v])=>v!==''&&v!=null)))}));
     return result({complete: true, account_scope: 'current_user_daily_invoice_pool', rows,
-      total_records: rows.length, page_context_modified: false, selection_write: false});
+      total_records: rows.length, identical_duplicate_rows_collapsed: collapsed, page_context_modified: false, selection_write: false});
   }
   if (!['bills-list', 'bill-read'].includes(c.action)) throw Error('BUSINESS_API_ACTION');
   if (c.action === 'bill-read' && (!/^\d+$/.test(c.serial) || !/^\d+\.\d{2}$/.test(c.expected_amount) || !Array.isArray(c.contracts)))
@@ -309,6 +322,8 @@ async function reimbursementBusinessApi(c) {
     } else sections = await readSections(c.contracts);
     if (c.domain==='used_invoices') {
       if(sections.length!==1||sections[0].funcno!=='533')throw Error('BUSINESS_API_USED_INVOICE_SECTION');
+      const merged=reimbursementCollapseIdenticalRows(sections[0].rows);
+      sections[0]={...sections[0],rows:merged.rows,identical_duplicate_rows_collapsed:merged.collapsed};
       const ids=sections[0].rows.map(r=>r['t.tk_guid']);
       if(ids.some(id=>!/^[A-Fa-f0-9]{32}$/.test(id))||new Set(ids.map(s=>s.toLowerCase())).size!==ids.length||
           sections[0].rows.some(r=>r['t.serial_no']!==c.serial))throw Error('BUSINESS_API_USED_INVOICE_BINDING');
