@@ -250,6 +250,7 @@
     "tests/test_finance_staff_api.cjs",
     "tests/test_finance_submission_api.cjs",
     "tests/test_finance_supplement.cjs",
+    "tests/test_finance_supplement_readback.py",
     "tests/test_finance_tab_hold.py",
     "tests/test_finance_transport_policy.py",
     "tests/test_finance_travel_api.cjs",

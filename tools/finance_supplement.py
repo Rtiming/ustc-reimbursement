@@ -87,7 +87,10 @@ def entry_command(service,request,folder):
         c=read(origin/'supplement-input.json')
         if c['tab_id']!=p['tab_id']:raise ValueError('原凭据标签不同，不移植待处理状态')
         frozen(folder/'supplement-source.json',ref(origin/'supplement-input.json'))
-        return[service.python,str(ROOT/'tools/finance_supplement.py'),'--input',str(origin/'supplement-input.json'),'--output',str(folder/'output.json'),'--readback']
+        # 原保存脚本保持冻结；独立回读用当前只读适配器，随回读任务冻结，便于修正读取侧而不重放写入。
+        from finance_http import source
+        reader=folder/'supplement-read-adapter.js';reader.write_text(source('travel')+'\n'+(ROOT/'tools/finance_supplement_api.js').read_text());reader.chmod(0o600)
+        return[service.python,str(ROOT/'tools/finance_supplement.py'),'--input',str(origin/'supplement-input.json'),'--output',str(folder/'output.json'),'--readback','--read-adapter',str(reader)]
     if not request['execute']:raise ValueError('凭据保存须execute=true；nonvat-inspect先核原生合同')
     paths,binding,entry=sources(service,cid,p.get('start',0));form=read(paths['form'])
     if form.get('serial')or form.get('review',{}).get('workflow_started'):raise ValueError('此入口仅未建单案件，不追加到未知流程')
@@ -235,8 +238,9 @@ def save_entry(path,output):
         browser(c,'reimbursementNonvatWrite',path.parent/f'nonvat-upload-{i}.json',{'step':'upload','index':i,'pending_registered':True})
     browser(c,'reimbursementNonvatWrite',output,{'step':'save','pending_registered':True});return 0
 
-def readback_entry(path,output):
+def readback_entry(path,output,read_adapter=None):
     c=read(path);checked(c['case']);checked(c['form']);checked(c['manifest'])
+    reader={**c,'adapter':ref(Path(read_adapter))}if read_adapter else c
     saved=path.parent/'output.json';envelope=read(saved)
     if envelope.get('phase')!='script_completed':
         from edge_runtime import browser_lock,read_marker
@@ -246,7 +250,15 @@ def readback_entry(path,output):
         envelope={**envelope,'result':value,'phase':'script_completed'}
         frozen(Path(output).parent/'nonvat-original-marker.json',envelope)
     if not isinstance(envelope.get('result'),dict):raise ValueError('原凭据marker尚未完成')
-    browser(c,'reimbursementNonvatReadback',output,{'original_save':envelope['result']});return 0
+    browser(reader,'reimbursementNonvatReadback',output,{'original_save':envelope['result']});return 0
+
+def readback_script_matches(c,envelope,saved_result):
+    """独立回读脚本须为原适配器，或同一回读任务冻结的只读适配器；均嵌入原输入。"""
+    text=Path(envelope['script']).read_text()
+    candidates=[c]
+    local=Path(envelope['script']).parent/'supplement-read-adapter.js'
+    if local.is_file():candidates.append({**c,'adapter':ref(local)})
+    return any(text==script_text(x,'reimbursementNonvatReadback',{'original_save':saved_result})for x in candidates)
 
 def verify_ack(previous,envelope,outcome):
     v=previous['verification'];c=checked(v['input']);prepared=checked(v['prepare'])['result'];saved=read(v['save_receipt']);s=saved.get('result',{});r=envelope.get('result',{})
@@ -255,7 +267,7 @@ def verify_ack(previous,envelope,outcome):
        or Path(v['save_receipt']).resolve()!=(Path(previous['output_directory'])/'output.json').resolve()
        or saved.get('tab_id')!=c['tab_id']or envelope.get('tab_id')!=c['tab_id']
        or sha(saved['script'])!=saved.get('source_sha256')or Path(saved['script']).read_text()!=script_text(c,'reimbursementNonvatWrite',{'step':'save','pending_registered':True})
-       or sha(envelope['script'])!=envelope.get('source_sha256')or Path(envelope['script']).read_text()!=script_text(c,'reimbursementNonvatReadback',{'original_save':s})
+       or sha(envelope['script'])!=envelope.get('source_sha256')or not readback_script_matches(c,envelope,s)
        or any(sha(f['path'])!=f['sha256']for f in c['entry']['source_files'])):raise ValueError('凭据读写源码、案件或原件已变化')
     if(outcome!='saved'or saved.get('phase')!='script_completed'or s.get('ok')is not True or s.get('save_dispatched')is not True
        or s.get('guid')!=prepared['guid']or envelope.get('phase')!='script_completed'or r.get('ok')is not True or r.get('complete')is not True
@@ -274,4 +286,4 @@ def run(path,output):
     return r.returncode
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--input',type=Path,required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--save',action='store_true');p.add_argument('--readback',action='store_true');p.add_argument('--select',action='store_true');p.add_argument('--allowance-prepare',action='store_true');a=p.parse_args();raise SystemExit(save_entry(a.input,a.output)if a.save else readback_entry(a.input,a.output)if a.readback else select_entries(a.input,a.output)if a.select else prepare_allowance(a.input,a.output)if a.allowance_prepare else run(a.input,a.output))
+    p=argparse.ArgumentParser();p.add_argument('--input',type=Path,required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--save',action='store_true');p.add_argument('--readback',action='store_true');p.add_argument('--read-adapter',type=Path);p.add_argument('--select',action='store_true');p.add_argument('--allowance-prepare',action='store_true');a=p.parse_args();raise SystemExit(save_entry(a.input,a.output)if a.save else readback_entry(a.input,a.output,a.read_adapter)if a.readback else select_entries(a.input,a.output)if a.select else prepare_allowance(a.input,a.output)if a.allowance_prepare else run(a.input,a.output))

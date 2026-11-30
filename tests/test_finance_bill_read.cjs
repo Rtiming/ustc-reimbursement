@@ -51,15 +51,16 @@ async function run(domain, mode) {
       if(domain==='invoices'){assert.equal(o.data.sidx,'t.tk_guid');assert.equal(o.data.sord,'asc');}
       if(domain==='funding')assert.equal(JSON.parse(o.data.userData)['WF_YBX$61-IGNORE_ZERO'],'N');
       if(domain==='submission')assert.equal(JSON.parse(o.data.userData)['WF_YBX$61-WF_NAME'],mode==='legacy_paid_without_workflow'?'':'WF_TEST');
-      const nonempty=['nonempty_tree','nonempty_remuneration','short_remuneration','nonempty_used','wrong_used_serial','duplicate_used'].includes(mode);
+      const nonempty=['nonempty_tree','nonempty_remuneration','short_remuneration','nonempty_used','wrong_used_serial','duplicate_used','identical_used'].includes(mode);
       if(domain==='used_invoices'){const q=JSON.parse(o.data.userData);assert.equal(q['WF_YBX$535-T.SERIAL_NO'],'10001');assert.equal(q['WF_YBX$535-T.BX_TYPE'],'-999');assert.equal(q['WF_YBX$535-T.TK_NO'],'');}
       const row=(contract.queryColumns||contract.wireColumns)?.map(c=>c==='t.serial_no'?(mode==='wrong_used_serial'?'99999':'10001'):c==='t.tk_guid'?'A'.repeat(32):c==='t.AMT'?'120.00':c==='t.after_income'?'110.00':'value');
       if(mode==='short_remuneration')row.pop();
       result={records:nonempty?1:0,total:mode==='truncated'?2:nonempty||!contract.needcount?1:0,page:1,rows:nonempty?[{cell:row}]:[]};
-      if(mode==='duplicate_used')result={records:2,total:1,page:1,rows:[{cell:row},{cell:row}]};
-      if(domain==='invoices'&&['paginated_pool','duplicate_pool','pool_drift'].includes(mode)){
+      if(mode==='duplicate_used')result={records:2,total:1,page:1,rows:[{cell:row},{cell:row.map(v=>v==='value'||v==='120.00'?'changed':v)}]};
+      if(mode==='identical_used')result={records:2,total:1,page:1,rows:[{cell:row},{cell:row}]};
+      if(domain==='invoices'&&['paginated_pool','duplicate_pool','identical_pool','pool_drift'].includes(mode)){
         const page=Number(o.data.page),begin=(page-1)*100,length=Math.min(100,201-begin);
-        result={records:mode==='pool_drift'&&page===2?202:201,total:3,page,rows:Array.from({length},(_,i)=>({cell:contract.columns.map(c=>c==='t.tk_guid'?(mode==='duplicate_pool'&&page===3?'0':String(begin+i)).padStart(32,'0'):'value')}))};
+        result={records:mode==='pool_drift'&&page===2?202:201,total:3,page,rows:Array.from({length},(_,i)=>({cell:contract.columns.map(c=>c==='t.tk_guid'?(['duplicate_pool','identical_pool'].includes(mode)&&page===3?'0':String(begin+i)).padStart(32,'0'):mode==='duplicate_pool'&&page===3?'changed':'value')}))};
       }
     }
     return{done(fn){this.fn=fn;return this;},fail(fn){if(mode==='network'&&sent.length===4)fn(null,'timeout');else this.fn(result);return this;}};
@@ -121,9 +122,11 @@ async function run(domain, mode) {
   const used=await run('used_invoices','nonempty_used');assert.equal(used.result.sections[0].rows[0]['t.tk_guid'],'A'.repeat(32));
   await assert.rejects(()=>run('used_invoices','wrong_used_serial'),/USED_INVOICE_BINDING/);
   await assert.rejects(()=>run('used_invoices','duplicate_used'),/USED_INVOICE_BINDING/);
+  const sameUsed=await run('used_invoices','identical_used');assert.equal(sameUsed.result.sections[0].rows.length,1);assert.equal(sameUsed.result.sections[0].identical_duplicate_rows_collapsed,1);
   await assert.rejects(()=>run('used_invoices','query_drift'),/QUERY_COLUMNS_CHANGED/);
   const pool=await run('invoices','paginated_pool');assert.equal(pool.result.total_records,201);assert.equal(pool.result.rows.length,201);
   await assert.rejects(()=>run('invoices','duplicate_pool'),/POOL_DUPLICATE/);
+  const same=await run('invoices','identical_pool');assert.equal(same.result.rows.length,200);assert.equal(same.result.identical_duplicate_rows_collapsed,1);
   await assert.rejects(()=>run('invoices','pool_drift'),/SECTION_INCOMPLETE/);
   console.log('bill-read: fixed form/grid contracts, amount, drift, executable-response rejection, context isolation passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

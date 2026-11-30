@@ -93,7 +93,15 @@ def command(service,request,folder,*,inspect_only=False):
         if c.get('schema')!=SCHEMA or c['case_id']!=request['case_id']or c['tab_id']!=p.get('tab_id'):raise ValueError('原建单输入或tab不同')
         if not request['execute']:raise ValueError('resume-draft须execute=true；只读取原marker及独立归属，不重新创建')
         frozen(folder/'create-recovery-source.json',{'input':ref(input_path),'original_job_id':p['job_id'],'no_replay':True})
-        return [service.python,str(ROOT/'tools/finance_native_create.py'),'--input',str(input_path),'--output',str(folder/'output.json'),'--resume',
+        # 不重放创建；只读回查用随本恢复任务冻结的当前适配器，修正读取侧不改原创建脚本。
+        from finance_http import source
+        reader=folder/READ_ADAPTER;code=source('create')
+        if reader.exists():
+            if reader.read_text()!=code:raise ValueError('恢复任务的只读适配器已变化，不覆盖')
+        else:
+            with reader.open('x',encoding='utf-8',newline='\n')as out:out.write(code)
+            reader.chmod(0o600)
+        return [service.python,str(ROOT/'tools/finance_native_create.py'),'--input',str(input_path),'--output',str(folder/'output.json'),'--resume','--read-adapter',str(reader),
                 *(['--reconciliation-source',str(reconciliation_source)]if reconciliation_source else[])]
     if action not in {'create-draft','create-prepare'}or(action=='create-prepare')!=inspect_only:raise ValueError('未知原生建单动作')
     form=read(paths['form']);who=request.get('account_userid')or p.get('expected_userid')or form.get('expected_userid')or os.environ.get('REIMBURSEMENT_EXPECTED_USERID')
@@ -140,6 +148,20 @@ def checked_text(reference):
     return frozen_text(reference['path'],reference['sha256'],error='原建单适配器源码SHA变化')
 
 
+READ_ADAPTER='native-create-read-adapter.js'
+
+
+def read_script_matches(c,script,method,extra):
+    """只读回查脚本须用原建单适配器，或同一回查任务冻结的当前只读适配器；配置均为原建单输入。"""
+    text=Path(script).read_text();candidates=[c['adapter']]
+    local=Path(script).parent/READ_ADAPTER
+    if local.is_file():candidates.append(ref(local))
+    for adapter in candidates:
+        config={**c,'adapter':adapter,**extra}
+        if text=='(async()=>{'+checked_text(adapter)+';return await '+method+'('+json.dumps(config,ensure_ascii=False)+');})()':return True
+    return False
+
+
 def validate_prepare(c,envelope):
     p=envelope.get('result',{})
     if envelope.get('phase')!='script_completed'or envelope.get('tab_id')!=c['tab_id']or p.get('ok')is not True or p.get('complete')is not True or p.get('financial_write')is not False or any(p.get(k)!=c[k]for k in ['case_id','expected_userid','creation_eligible']):raise ValueError('原生建单预检未闭合')
@@ -178,9 +200,8 @@ def verify_used(c,created,envelope,created_at,*,reconciled_serial=None):
     if(created.get('case_id')!=c['case_id']or created.get('expected_userid')!=c['expected_userid']or created.get('token')!=c['token']or created.get('create_dispatched')is not True or not re.fullmatch(r'\d{1,20}',serial or'')or
        not unknown_ok and (created.get('ok')is not True or created.get('state')!='created_pending_readback'or created.get('server_accepted')is not True or created.get('marker',{}).get('serial')!=serial)):
         raise ValueError('原创建未返回可核的新单号')
-    script=Path(envelope['script']);config={**c,'action':'bill-read','domain':'used_invoices','serial':serial,'contracts':c['used_contracts']}
-    expected='(async()=>{'+checked_text(c['adapter'])+';return await reimbursementBusinessApi('+json.dumps(config,ensure_ascii=False)+');})()'
-    if sha(script)!=envelope.get('source_sha256')or script.read_text()!=expected:raise ValueError('独立回读不是原创建输入绑定的固定归属查询')
+    script=Path(envelope['script'])
+    if sha(script)!=envelope.get('source_sha256')or not read_script_matches(c,script,'reimbursementBusinessApi',{'action':'bill-read','domain':'used_invoices','serial':serial,'contracts':c['used_contracts']}):raise ValueError('独立回读不是原创建输入绑定的固定归属查询')
     if(envelope.get('phase')!='script_completed'or envelope.get('tab_id')!=c['tab_id']or datetime.fromisoformat(envelope['executed_at_utc'])<=datetime.fromisoformat(created_at)or r.get('ok')is not True or r.get('complete')is not True or r.get('domain')!='used_invoices'or r.get('business_transport')!='native_http'or r.get('serial')!=serial or r.get('case_id')!=c['case_id']or r.get('expected_userid')!=c['expected_userid']or r.get('system_write')is not False or r.get('page_context_modified')is not False):raise ValueError('须原创建之后独立同账号完整归属回读')
     b=r['bill']
     if b.get('t.serial_no')!=serial or not b.get('t.REQ_INFO','').startswith(c['expected_userid']+'-')or b.get('t.status')!='-99'or b.get('t.lc_finish')!='F'or money(b['t.total_amt'].replace(',',''))!=money(c['expected_amount']):raise ValueError('独立回读单号、草稿状态或金额不符')
@@ -242,7 +263,7 @@ def reconcile_unknown(c,created,created_at,folder):
     return proof,verified,refs[matches[0]]
 
 
-def run(input_path,output,*,resume=False,reconciliation_source=None):
+def run(input_path,output,*,resume=False,reconciliation_source=None,read_adapter=None):
     from operator_support import bundle
     from reimburse import begin_write
     from assistant_api import atomic_json
@@ -294,7 +315,8 @@ def run(input_path,output,*,resume=False,reconciliation_source=None):
     if not created.get('ok'):
         frozen(output,{'ok':False,'schema':SCHEMA,'state':created.get('state'),'original_creation':origin,'result':created,'pending_preserved':True,'system_write':created.get('system_write',False)});return 2
     read_path=output.parent/'native-create-readback.json'
-    observed=browser(c,'reimbursementBusinessApi',read_path,{'action':'bill-read','domain':'used_invoices','serial':created['serial'],'contracts':c['used_contracts']})
+    reader={**c,'adapter':ref(read_adapter)}if read_adapter else c
+    observed=browser(reader,'reimbursementBusinessApi',read_path,{'action':'bill-read','domain':'used_invoices','serial':created['serial'],'contracts':c['used_contracts']})
     verified=verify_used(c,created,observed,created_at)
     frozen(output,{'ok':True,'schema':SCHEMA,'case_id':c['case_id'],'state':'created_pending_local_binding','business_transport':'native_http',
       'input':ref(execution_path),'original_creation':origin,'readback':ref(read_path),'verification':verified,
@@ -461,5 +483,5 @@ def bind_created(paths,receipt,serial):
 
 
 if __name__=='__main__':
-    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--input',type=Path,required=True);ap.add_argument('--output',type=Path,required=True);ap.add_argument('--resume',action='store_true');ap.add_argument('--reconciliation-source',type=Path);a=ap.parse_args()
-    raise SystemExit(run(a.input,a.output,resume=a.resume,reconciliation_source=a.reconciliation_source))
+    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--input',type=Path,required=True);ap.add_argument('--output',type=Path,required=True);ap.add_argument('--resume',action='store_true');ap.add_argument('--reconciliation-source',type=Path);ap.add_argument('--read-adapter',type=Path);a=ap.parse_args()
+    raise SystemExit(run(a.input,a.output,resume=a.resume,reconciliation_source=a.reconciliation_source,read_adapter=a.read_adapter))

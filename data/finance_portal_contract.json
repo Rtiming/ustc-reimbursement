@@ -1,0 +1,47 @@
+{
+  "schema": "ustc-finance-portal-contract-v1",
+  "origin": "https://cwzh.ustc.edu.cn",
+  "path": "/WFManager/home2.jsp",
+  "entries": {
+    "智能报销": {
+      "status": "enabled",
+      "label": "智能报销",
+      "project": "YBX",
+      "mode": "WINOPEN",
+      "entry_path": "/YBX/main2.jsp",
+      "query_keys": ["context", "pId"],
+      "landing_path": "/YBX/main.jsp",
+      "page_project": "WF_YBX"
+    },
+    "项目查询": {
+      "status": "enabled",
+      "label": "项目查询",
+      "project": "WF_CWQ",
+      "mode": "frame",
+      "entry_path": "/WF_CWQ/main2.jsp",
+      "query_keys": ["context", "pId", "sso"],
+      "landing_path": "/WF_CWQ/main2.jsp",
+      "page_project": "WF_CWQ"
+    },
+    "不等候报账": {
+      "status": "observed",
+      "label": "不等侯报账",
+      "project": "WF_YB4_6",
+      "mode": "WINOPEN",
+      "entry_path": "/WF_YB4_6/main2.jsp",
+      "query_keys": ["context", "pId"]
+    },
+    "综合查询": {
+      "status": "observed",
+      "label": "综合查询",
+      "project": "WF_CWBS",
+      "mode": "WINOPEN",
+      "entry_path": "/WF_CWBS/main2.jsp",
+      "query_keys": ["context", "pId"]
+    },
+    "差旅平台": {
+      "status": "unobserved",
+      "label": "差旅平台"
+    }
+  }
+}
