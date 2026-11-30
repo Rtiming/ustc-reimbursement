@@ -72,8 +72,8 @@ async function reimbursementWorkflowBuildScoped(c){
   }
   const forms=basic.sections.filter(s=>s.funcno==='60'&&s.rows.length===1);
   if(forms.length!==1||forms[0].rows[0].ABST!==c.plan.summary||![forms[0].rows[0].REQ_MOBILE,forms[0].rows[0].REQ_TELE].includes(c.plan.phone))throw Error('WORKFLOW_API_BASIC_SOURCE_CHANGED');
-  const hash=async s=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)))].map(n=>n.toString(16).padStart(2,'0')).join('');
-  for(const[name,sha]of [['bx_frame_print.jsp',c.submission_contract.shell_sha256],['bx_dtl.jsp',c.submission_contract.inner_sha256]])if(await hash(await http.post('redirectCustomPage.action',{url:'Customize/customPrint/'+name},'text'))!==sha)throw Error('WORKFLOW_API_TEMPLATE_CHANGED');
+  const hash=ReimbursementPageContract.sha256;
+  await reimbursementCheckPrintTemplates(http,c.submission_contract,'WORKFLOW_API_TEMPLATE_CHANGED');
   const html=await http.post('ybxPrint_yb4PrintHtml.action',{printModel:'P',printType:'报销确认',serialno:c.serial,byear:'',dbserver:'',bxId:'',appName:'YBX',bxOrderid:'',sign:'',jsonData:encodeURI('YB!P!NEW!P!'+c.serial+'!P!报销确认!P!'+c.expected_userid+'!P!undefined')},'text');
   const doc=new DOMParser().parseFromString(html,'text/html'),options=reimbursementSubmissionInventory(doc,c.serial,c.system_mode),nativeError=doc.body.textContent.includes('*错误*');
   const evidence=await reimbursementWorkflowEvidence(c,bill),{payments,budget}=evidence;requests.push(...evidence.requests);
@@ -130,6 +130,12 @@ async function reimbursementWorkflowDepartment(c,b,inspect=false){
   return{definition:d,form:f,original:data,target:rows};
 }
 
+function reimbursementWorkflowOptionsMatch(original,options){
+  const print=options?.delegate_finance_print?.value?'Y':'N';
+  const contract=options?.contract_exists?.value?'Y':'N';
+  return original.print===print&&original.proofs.every(p=>!p.contract||p.selected===contract);
+}
+
 async function reimbursementWorkflowSave(c){
   let dispatched=false;const steps=[],requests=[];let b,nativeResponse=null;
   try{
@@ -138,7 +144,7 @@ async function reimbursementWorkflowSave(c){
     for(const key of ['original','native_error_present','environment','promise_sha256','definition_sha256'])if(JSON.stringify(ReimbursementNativeForm.canonical(b.report[key]))!==JSON.stringify(ReimbursementNativeForm.canonical(c.expected_plan[key])))throw Error('WORKFLOW_API_PREPARE_DRIFT');
     if(b.report.original.bill['t.status']!=='-99'||b.report.original.bill['t.lc_finish']!=='F'||b.report.native_error_present)throw Error('WORKFLOW_API_DRAFT_WITHOUT_NATIVE_ERRORS_REQUIRED');
     if(Object.keys(b.report.required_changes||{}).length)throw Error('WORKFLOW_API_REQUIRED_FIELDS_NOT_SAVED_OR_SPECIAL_PROOF_REQUIRED');
-    if(b.report.original.options.print!==(c.plan.delegate_finance_print===true?'Y':'N')||b.report.original.options.proofs.some(p=>p.contract&&p.selected!=='N'))throw Error('WORKFLOW_API_OPTIONS_NOT_SAVED');
+    if(!reimbursementWorkflowOptionsMatch(b.report.original.options,c.effective_options))throw Error('WORKFLOW_API_OPTIONS_NOT_SAVED');
     const execute=async(button,workflow=null)=>{
       const cmd=ReimbursementNativeProtocol.command(button.check_func,button.procs,b.context,{},workflow);dispatched=true;
       const raw=await b.http.post('commonUpdate_responseButtonEvent.action',{cmd,projid:'WF_YBX',userContext:JSON.stringify(b.context),async:false},'text');

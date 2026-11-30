@@ -195,7 +195,7 @@ class AuthConsumerTests(unittest.TestCase):
             child.assert_not_called();self.assertFalse(self.output.exists())
 
     def test_reference_probe_returns_only_booleans_and_does_not_touch_browser(self):
-        with patch.dict(os.environ,{'FINANCE_CAS_USERNAME':'TESTER','FINANCE_CAS_PASSWORD':SENTINEL}),patch.object(auth,'status') as browser:
+        with patch.dict(os.environ,{'FINANCE_CAS_USERNAME':'TESTER','FINANCE_CAS_PASSWORD':SENTINEL}),patch.object(auth,'bridge_status') as browser:
             result=auth.verify_reference('fixture_case')
         self.assertTrue(result['ok']);self.assertFalse(result['login_submitted']);browser.assert_not_called()
         self.assertNotIn(SENTINEL,json.dumps(result,ensure_ascii=False));self.no_secret_files()
@@ -207,7 +207,7 @@ class AuthConsumerTests(unittest.TestCase):
             return {'state':'login_submitted','login_submitted':True,'debug':SENTINEL}
         with patch.dict(os.environ,{'FINANCE_CAS_USERNAME':'TESTER','FINANCE_CAS_PASSWORD':SENTINEL}), \
              patch('edge_runtime.browser_lock',side_effect=contextlib.nullcontext),patch('finance_access.snapshot',return_value={'state':'login_required'}), \
-             patch.object(auth,'status',return_value=self.bridge),patch.object(pipes,'call',side_effect=transport):
+             patch.object(auth,'bridge_status',return_value=self.bridge),patch.object(pipes,'call',side_effect=transport):
             result=auth.consume('fixture_case','login-01','123',self.output)
             self.assertNotIn('FINANCE_CAS_PASSWORD',os.environ)
         self.assertEqual(result['state'],'login_submitted');self.no_secret_files()
@@ -216,7 +216,7 @@ class AuthConsumerTests(unittest.TestCase):
         auth.atomic_private(self.output,self.base)
         with patch.dict(os.environ,{'FINANCE_CAS_USERNAME':'TESTER','FINANCE_CAS_PASSWORD':SENTINEL}), \
              patch('edge_runtime.browser_lock',side_effect=contextlib.nullcontext),patch('finance_access.snapshot',return_value={'state':'login_required'}), \
-             patch.object(auth,'status',return_value=self.bridge),patch.object(pipes,'call',side_effect=RuntimeError(SENTINEL)):
+             patch.object(auth,'bridge_status',return_value=self.bridge),patch.object(pipes,'call',side_effect=RuntimeError(SENTINEL)):
             result=auth.consume('fixture_case','login-01','123',self.output)
         self.assertEqual(result['state'],'auth_result_unknown');self.assertIsNone(result['login_submitted'])
         with patch('finance_access.snapshot',return_value={'state':'login_required'}),patch('edge_runtime.browser_lock',side_effect=contextlib.nullcontext),patch.object(auth.subprocess,'run') as run:
@@ -231,7 +231,7 @@ class AuthConsumerTests(unittest.TestCase):
             return SimpleNamespace(returncode=1,stdout=json.dumps({'error':SENTINEL}),stderr=SENTINEL)
         with patch.object(Path,'home',return_value=self.root),patch.dict(os.environ,{'FINANCE_CAS_PASSWORD':SENTINEL}), \
              patch('finance_access.snapshot',return_value={'state':'login_required'}),patch('edge_runtime.browser_lock',side_effect=contextlib.nullcontext), \
-             patch.object(auth,'status',return_value=self.bridge),patch.object(auth.subprocess,'run',side_effect=tool):
+             patch.object(auth,'bridge_status',return_value=self.bridge),patch.object(auth.subprocess,'run',side_effect=tool):
             result=auth.use_credentials('fixture_case','login-01','123',self.output)
         self.assertEqual(result['state'],'credential_use_failed');self.no_secret_files()
 

@@ -1,9 +1,13 @@
-"""历史Mac导入入口；原生工作页实现统一维护在native_finance_bridge。"""
-import sys
+"""Explicit macOS Native Messaging transport; no AppleEvents or fallback backend.
+
+Tab IDs are Chromium IDs only when paired with this connection's namespace and
+the observed window ID. A new host epoch requires a new explicit binding.
+"""
 import argparse
 import json
 from pathlib import Path
 import re
+import sys
 
 import windows_edge_bridge as queue_bridge
 from platform_runtime import is_private_path
@@ -116,6 +120,13 @@ def evaluate(source, tab_id, *, tab_id_namespace, expected_window_id, timeout=20
     LAST_PAGE_READ_STEPS[:] = []
     return result
 
+def portal_access(tab_id, action, *, tab_id_namespace, expected_window_id, timeout=20):
+    if action not in {'inspect','enter','upgrade'}:raise ValueError('未知的财务门户操作')
+    current,target=_target(tab_id,tab_id_namespace,expected_window_id)
+    result=_request('portal-access',{**target,'action':action},timeout=timeout,current=current)
+    if not isinstance(result,str):raise BridgeUnavailable('门户固定动作没有原生字符串回执')
+    return result
+
 
 def validate_tab(tab_id, foreground=False, *, tab_id_namespace, expected_window_id, timeout=20):
     if foreground: raise BridgeUnavailable('Mac原生标签校验不激活窗口；没有前台回退')
@@ -225,6 +236,13 @@ def close_tab(tab_id, *, tab_id_namespace, expected_window_id, timeout=10):
         raise BridgeUnavailable('关标签未明确成功；不作已关闭结论')
     return {**result, 'backend': BACKEND, 'tab_id_namespace': tab_id_namespace,
             'system_write': False}
+
+
+def tidy_close_tab(args, tab_id_namespace):
+    current, _ = _target(args['tab_id'], tab_id_namespace, args['expected_window_id'])
+    if current['epoch'] != args['expected_epoch']:
+        raise BridgeUnavailable('关页前原生连接身份变化')
+    return _request('tidy-close-tab', args, timeout=8, current=current)
 
 
 def reopen_page(*, close_tab_id=None, window_id=None, silent=True, timeout=20):

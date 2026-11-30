@@ -680,5 +680,14 @@
       "tableBody": "<tr> <td class='checkbox'><input type='checkbox'></td> <td class='idx'></td> <td field-name='t.condition_name'></td> <td field-name='t.drive_condition'></td> <td field-name='t.drive_var'></td> <td field-name='t.wf_name'></td> <td field-name='t.condition_var'></td> <td field-name='t.condition'></td> <td field-name='t.condition_default'></td> <td field-name='t.condition_statement'></td> <td field-name='t.istabnewwf_name'></td> </tr>"
     }
   },
-  "source": "School W41/W512/W1166/W76 and core/page.js generateCmd; final applicant approval remains a user action"
+  "source": "School W41/W512/W1166/W76 and core/page.js generateCmd; final applicant approval remains a user action",
+  "normalizers": {},
+  "history": [
+    {
+      "kind": "migration",
+      "date": "2026-11-29",
+      "baseline": "802aad0",
+      "conclusion": "沿用已固定的SHA及指纹口径，新增规范化声明和换版历史"
+    }
+  ]
 }

@@ -1,7 +1,17 @@
 /* Existing applicant node 508 only. Fixed HTTP; no UI, code entry or other-role approval. */
+function reimbursementApplicantCurrentCycle(rows,userid){
+  // Returned originals retain earlier approvals. Bind to the latest native
+  // application start, preserving the complete history for the audit receipt.
+  const stamp=/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+  if(!Array.isArray(rows)||!rows.length||rows.some((r,i)=>!stamp.test(r['t.op_date']||'')||i>0&&rows[i-1]['t.op_date']<r['t.op_date']))throw Error('APPLICANT_HISTORY_ORDER_UNKNOWN');
+  const starts=rows.map((r,i)=>({r,i})).filter(x=>x.r['t.node_id']==='513'&&x.r['t.node_name']==='预约流程-起点活动');
+  const start=starts[0];
+  if(!start||start.r['t.operator']!==userid||start.r['t.op_comment']!=='申请人提交申请'||starts.slice(1).some(x=>x.r['t.op_date']>=start.r['t.op_date']))throw Error('APPLICANT_CURRENT_CYCLE_UNKNOWN');
+  return{start_date:start.r['t.op_date'],start_index:start.i,rows:rows.slice(0,start.i+1)};
+}
 async function reimbursementApplicantBuild(c,readback=false){
   const requests=[],http=createReimbursementHttp(c.expected_userid,{prefix:'APPLICANT_API',requests,timeout:15000,allowed:['definition','query','button','applicantVerificationStatus','applicantCheck','applicantSeal','workflowSecretary','workflowCollab','workflowRefresh','printDocument']});
-  const hash=async s=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)))].map(n=>n.toString(16).padStart(2,'0')).join('');
+  const hash=ReimbursementPageContract.sha256;
   const $=window.jQuery,contract=c.applicant_contract;
   for(const[name,value]of [['verification_guard',window.before_sp_yzm],['agreement_guard',window.before_lc_agree],['generate_command',$.page?.btn?.generateCmd],['open_sign',$.openSign],['pdf_compensation',window.lcpdf_blnew],['button_engine',$.button?.btnClickFunc]])
     if(await hash(String(value))!==contract[name+'_sha256'])throw Error('APPLICANT_HANDLER_CHANGED:'+name);
@@ -14,15 +24,16 @@ async function reimbursementApplicantBuild(c,readback=false){
   const observed=await reimbursementBusinessApi({...c,action:'bill-read',domain:'submission',contracts:c.submission_contracts});
   const bill=observed.bill,history=observed.sections.find(s=>s.funcno==='1816');
   if(!observed.complete||history?.complete!==true||bill['t.abst']!==c.plan.summary||bill['t.basetable_key']!==c.serial||bill['t.wf_name']!=='YBX_LC'||!/^\d+$/.test(bill['t.uni_key']))throw Error('APPLICANT_ORIGINAL_CHANGED');
-  const applicantHistory=history.rows.filter(r=>r['t.node_id']==='508'&&r['t.node_name']==='预约流程-申请人');
+  const cycle=reimbursementApplicantCurrentCycle(history.rows,c.expected_userid);
+  const applicantHistory=cycle.rows.filter(r=>r['t.node_id']==='508'&&r['t.node_name']==='预约流程-申请人');
   const completed=applicantHistory.length===1&&applicantHistory[0]['t.operator']===c.expected_userid&&applicantHistory[0]['t.op_comment']==='同意';
   let workflowNode=bill['t.node_id'];
   if(completed){
-    const pending=history.rows.filter(r=>!r['t.operator']&&r['t.appinfo']&&r['t.appinfo']!=='-');
+    const pending=cycle.rows.filter(r=>!r['t.operator']&&r['t.appinfo']&&r['t.appinfo']!=='-');
     if(pending.some(r=>r['t.node_id']==='508')||pending.length!==1&&bill['t.lc_finish']!=='T')throw Error('APPLICANT_NEXT_NODE_NOT_PROVEN');
     if(pending.length===1)workflowNode=pending[0]['t.node_id'];
   }else if(bill['t.node_id']!=='508'||applicantHistory.length!==1||applicantHistory[0]['t.operator']||!applicantHistory[0]['t.appinfo'].startsWith(c.expected_userid+'-'))throw Error('APPLICANT_ROLE_CHANGED');
-  const report={ok:true,complete:true,action:'applicant-http-inspect',case_id:c.case_id,serial:c.serial,expected_userid:c.expected_userid,business_transport:'native_http',system_write:false,save_dispatched:false,completed,original:{bill,history:history.rows,workflow_node_id:workflowNode,main_list_node_stale:workflowNode!==bill['t.node_id']},requests:observed.requests.concat(requests)};
+  const report={ok:true,complete:true,action:'applicant-http-inspect',case_id:c.case_id,serial:c.serial,expected_userid:c.expected_userid,business_transport:'native_http',system_write:false,save_dispatched:false,completed,original:{bill,history:history.rows,workflow_cycle:cycle,workflow_node_id:workflowNode,main_list_node_stale:workflowNode!==bill['t.node_id']},requests:observed.requests.concat(requests)};
   if(completed||readback)return{report,http};
   const{data:context,set,get}=http.contextCopy();
   // Only global school configuration and this original's explicit workflow context.
@@ -72,7 +83,7 @@ async function reimbursementApplicantAgree(c){
 async function reimbursementApplicantRefresh(c){
   const b=await reimbursementBusinessApi({...c,action:'bill-read',domain:'submission',contracts:c.submission_contracts});
   const log=b.sections.find(s=>s.funcno==='1816');
-  if(!b.complete||log?.complete!==true||log.rows.filter(r=>r['t.node_id']==='508'&&r['t.operator']===c.expected_userid&&r['t.op_comment']==='同意').length!==1)throw Error('APPLICANT_REFRESH_REQUIRES_COMPLETED_ORIGINAL_LOG');
+  if(!b.complete||log?.complete!==true||reimbursementApplicantCurrentCycle(log.rows,c.expected_userid).rows.filter(r=>r['t.node_id']==='508'&&r['t.operator']===c.expected_userid&&r['t.op_comment']==='同意').length!==1)throw Error('APPLICANT_REFRESH_REQUIRES_COMPLETED_ORIGINAL_LOG');
   const requests=[],h=createReimbursementHttp(c.expected_userid,{prefix:'APPLICANT_REFRESH',requests,timeout:15000,allowed:['workflowRefresh']});
   const raw=await h.post('MainOperateAction_updateLcRedis.action',{serialnos:c.serial},'text');
   return{ok:true,action:'applicant-cache-refreshed',case_id:c.case_id,serial:c.serial,approval_dispatched:false,system_write:false,cache_refreshed:true,native_response:raw,requests};
@@ -80,8 +91,8 @@ async function reimbursementApplicantRefresh(c){
 async function reimbursementApplicantDocuments(c){
   const b=await reimbursementBusinessApi({...c,action:'bill-read',domain:'submission',contracts:c.submission_contracts});
   const log=b.sections.find(s=>s.funcno==='1816');
-  if(!b.complete||log?.complete!==true||log.rows.filter(r=>r['t.node_id']==='508'&&r['t.operator']===c.expected_userid&&r['t.op_comment']==='同意').length!==1)throw Error('APPLICANT_DOCUMENTS_REQUIRE_COMPLETED_ORIGINAL_LOG');
-  const hash=async s=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)))].map(n=>n.toString(16).padStart(2,'0')).join('');
+  if(!b.complete||log?.complete!==true||reimbursementApplicantCurrentCycle(log.rows,c.expected_userid).rows.filter(r=>r['t.node_id']==='508'&&r['t.operator']===c.expected_userid&&r['t.op_comment']==='同意').length!==1)throw Error('APPLICANT_DOCUMENTS_REQUIRE_COMPLETED_ORIGINAL_LOG');
+  const hash=ReimbursementPageContract.sha256;
   for(const name of ['after_lc_agree','after_lc_agree_bxpdf'])if(await hash(String(window[name]))!==c.applicant_contract[name+'_sha256'])throw Error('APPLICANT_DOCUMENT_HANDLER_CHANGED');
   const requests=[],h=createReimbursementHttp(c.expected_userid,{prefix:'APPLICANT_DOCUMENTS',requests,timeout:30000,allowed:['printDocument']}),documents=[];
   for(const type of ['打印首次','报销单列表','财务报销单打印','条码审核单']){

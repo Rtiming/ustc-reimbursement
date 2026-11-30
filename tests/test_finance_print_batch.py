@@ -215,6 +215,32 @@ class PrintTests(unittest.TestCase):
         self.assertEqual(result['held_count'], 1)
         self.assertEqual([c for c,op,_,_ in calls if op=='pdf_export'], ['bill1','bill2'])
 
+    def test_held_bill_carries_a_contract_report_with_step_and_next_action(self):
+        session, _ = self.native_session(reject_first=True)
+        with patch('finance_print_batch.RegisteredSession', return_value=session):
+            result = run(self.service, 'batch', execute=True, merge_pdf=True)
+        report = result['run_report']
+        self.assertEqual((report['status'], report['exit_code']), ('partial', 3))
+        self.assertTrue(report['problems'][0]['next_step'])
+        self.assertTrue(report['problems'][0]['stage'])
+        self.assertEqual(read_json(self.service.root / '.local/run-reports/最近结果.json')['tool'], 'print_batch')
+
+    def test_school_saying_processed_is_not_a_hold(self):
+        session, _ = self.native_session(reject_first=True)
+        real = session.job
+        def processed(case, op, params, label, execute=False, **kwargs):
+            job, body = real(case, op, params, label, execute, **kwargs)
+            if body.get('school_rejected') is True:
+                body = {**body, 'school_message': '该报销单财务已处理，请勿重复打印', 'rejected_at': 'print_check'}
+            return job, body
+        session.job = processed
+        with patch('finance_print_batch.RegisteredSession', return_value=session):
+            result = run(self.service, 'batch', execute=True, merge_pdf=True)
+        self.assertEqual((result['state'], result['held_count'], result['processed_count']), ('completed', 0, 1))
+        self.assertEqual(result['run_report']['status'], 'complete')
+        self.assertEqual(result['results'][0]['stage'], '学校打印检查')
+        self.assertNotIn('部分完成', result['delivery']['merged_pdf'])
+
     def test_recovery_runs_before_other_bills_and_delivery_keeps_manifest_order(self):
         spec=self.spec();session,calls=self.native_session()
         atomic_json(session.folder/'documents'/(fingerprint(spec['documents'][1])+'.json'),
@@ -281,6 +307,28 @@ class DeliveryTests(unittest.TestCase):
             p.unlink()
             with self.assertRaises(APIError):
                 deliver(rows, root / 'out', merge_pdf=False, finance_only=True)
+
+    def test_processed_bill_is_counted_not_held_and_delivery_stays_complete(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            p = root / 'one.pdf'
+            rows = [{'case_id': 'bill1', 'serial': '101', 'status': 'exported', 'pdf': str(p), 'pdf_sha256': pdf(p, ['finance'])},
+                    {'case_id': 'bill2', 'serial': '102', 'status': 'processed_not_printed', 'issue': '该报销单财务已处理，请勿重复打印'}]
+            result = deliver(rows, root / 'out', merge_pdf=True, finance_only=True)
+            self.assertTrue(result['complete'])
+            self.assertEqual((result['held_count'], result['processed_count']), (0, 1))
+            self.assertNotIn('部分完成', result['merged_pdf'])
+
+    def test_delivery_list_says_which_step_and_what_next(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            p = root / 'one.pdf'
+            rows = [{'case_id': 'bill1', 'serial': '101', 'status': 'exported', 'pdf': str(p), 'pdf_sha256': pdf(p, ['finance'])},
+                    {'case_id': 'bill2', 'serial': '102', 'status': 'held_not_printable', 'issue': '正在审核中', 'stage': '学校打印准备'}]
+            result = deliver(rows, root / 'out', merge_pdf=True, finance_only=True)
+            text = (Path(result['receipt']).parent / '打印清单.csv').read_text(encoding='utf-8-sig')
+            self.assertIn('环节,下一步', text)
+            self.assertIn('学校打印准备,按学校提示处理后重跑本批打印', text)
 
     def test_partial_merge_is_named_as_partial_and_tampered_delivery_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp:

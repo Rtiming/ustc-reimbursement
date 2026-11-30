@@ -21,7 +21,7 @@ def command(service,request,folder):
     if not binding:raise ValueError('须先登记本案误拆草稿的明确纠正安排及原单号')
     authority=checked(binding);service.material_path(str(Path(binding['path']).parent))
     if authority.get('case_id')!=cid or authority.get('serial')!=form.get('serial')or authority.get('amount')!=form.get('amount')or authority.get('cancel_draft')is not True or type(authority.get('reopen_for_rebuild'))is not bool or not authority.get('user_text')or not authority.get('source'):raise ValueError('撤销安排须与本案单号、金额和本次用户来源一致')
-    who=form.get('expected_userid')or os.environ.get('REIMBURSEMENT_EXPECTED_USERID')
+    who=request.get('account_userid')or form.get('expected_userid')or os.environ.get('REIMBURSEMENT_EXPECTED_USERID')
     if not re.fullmatch(r'\d+',form.get('serial')or'')or not re.fullmatch(r'[A-Za-z0-9]{2,40}',who or'')or form.get('review',{}).get('workflow_started')or (paths['state'].parent/'pending_write.json').exists():raise ValueError('已有流程或待核写入不能撤销重做')
     if action not in {'draft-cancel-prepare','draft-cancel'}or request['execute']!=(action=='draft-cancel'):raise ValueError('撤销先只读prepare，再明确执行')
     adapter=folder/'claim-cancel-adapter.js';adapter.write_text(source('create')+'\n'+(ROOT/'tools/finance_claim_cancel_api.js').read_text());adapter.chmod(0o600)
@@ -46,7 +46,9 @@ def verify_prepare(c,envelope):
 
 def original(c,path,recover=False):
     r=read(path);expected=script(c,'reimbursementClaimCancel',{'prepared':checked(c['prepare_ref'])['result'],'pending_registered':True})
-    if r.get('tab_id')!=c['tab_id']or ref(r['script'])['sha256']!=r.get('source_sha256')or Path(r['script']).read_text()!=expected:raise ValueError('原撤销源码或标签变化')
+    from finance_frozen_recovery import original_script
+    if r.get('tab_id')!=c['tab_id']:raise ValueError('原撤销源码或标签变化')
+    original_script(r,expected,error='原撤销源码或标签变化')
     if r.get('phase')=='script_completed':return r['result'],r['executed_at_utc']
     if not recover:raise ValueError('撤销未知，只恢复原marker，不重发')
     from finance_backend import assert_original_transport
@@ -67,7 +69,7 @@ def run(path,output,recover=False):
     from reimburse import begin_write
     from assistant_api import atomic_json
     c=read(path);output=Path(output);_,paths=bundle(c['bundle']);checked(c['authority']);checked(c['form']);checked(c['case']);checked(c['invoices'])
-    if c['cancel_contract']!=read(ROOT/'data/finance_cancel_contract.json'):raise ValueError('撤销合同变化')
+    if not recover and c['cancel_contract']!=read(ROOT/'data/finance_cancel_contract.json'):raise ValueError('撤销合同变化')
     if c['action']=='draft-cancel-prepare':verify_prepare(c,browser(c,'reimbursementClaimCancelPrepare',output));return 0
     prepared=verify_prepare(c,checked(c['prepare_ref']));runtime=path.parent/'claim-cancel-save.json';pending_path=paths['state'].parent/'pending_write.json'
     if recover:

@@ -92,7 +92,7 @@ def command(service,request,folder,*,prepare_only=False,expected_userid=None):
         visual=row.get('visual_check')
         if row.get('ocr_issues') and not (visual in ['verified','user_confirmed']if isinstance(visual,str)else isinstance(visual,dict)and visual.get('status')=='verified'):
             raise ValueError('原件OCR异常尚未复核')
-    explicit=expected_userid or form.get('expected_userid') or os.environ.get('REIMBURSEMENT_EXPECTED_USERID')
+    explicit=request.get('account_userid') or expected_userid or form.get('expected_userid') or os.environ.get('REIMBURSEMENT_EXPECTED_USERID')
     verification=freeze_upload_batch(paths,request['case_id'],offset,count,expected_userid=explicit)
     batch=verification['batch'];sources=upload_sources(paths,verification)
     if form.get('expected_userid')not in (None,'',batch['expectedUserid']) or os.environ.get('REIMBURSEMENT_EXPECTED_USERID')not in (None,batch['expectedUserid']):
@@ -148,28 +148,34 @@ def run(input_path,output,*,resume=False,preview=False,runtime=None):
     if c.get('schema')!=SCHEMA:raise ValueError('未知HTTP上传输入')
     _,paths=bundle(c['bundle']);form=read_json(paths['form']);manifest=read_json(paths['invoices'])
     guard_invoice_entry(form,manifest,'upload',None)
-    adapter=folder/'native-upload-adapter.js';code=adapter.read_text()
-    if (sha(adapter)!=c['adapter_sha256'] or hashlib.sha256(source('upload').encode()).hexdigest()!=c['adapter_sha256']
-            or sha(paths['form'])!=c['form_sha256'] or sha(paths['invoices'])!=c['manifest_sha256']
+    from finance_frozen_recovery import frozen_text, original_script
+    adapter=folder/'native-upload-adapter.js'
+    code=frozen_text(adapter,c['adapter_sha256'])
+    if (sha(paths['form'])!=c['form_sha256'] or sha(paths['invoices'])!=c['manifest_sha256']
+            or not resume and (code!=source('upload')
             or c['upload_contract']!=json.loads((ROOT/'data/finance_upload_contract.json').read_text())
-            or c['pool_contracts']!=json.loads((ROOT/'data/finance_business_contracts.json').read_text())['domains']['invoices']):raise ValueError('原HTTP上传源码、固定合同或案件输入漂移，只保留原任务')
+            or c['pool_contracts']!=json.loads((ROOT/'data/finance_business_contracts.json').read_text())['domains']['invoices'])):
+        raise ValueError('原HTTP上传源码、固定合同或案件输入漂移，只保留原任务')
     current=freeze_upload_batch(paths,c['case_id'],c['offset'],c['batch']['count'],expected_userid=c['expected_userid'])
     if current['batch']!=c['batch'] or (upload_sources(paths,current)if c.get('identity_contract')=='code-number-v2'else current['source_invoices'])!=c['sources']:raise ValueError('原件SHA或批次身份变化')
-    if not c['execute'] or preview:
-        frozen(output,{'ok':True,'state':'upload_resume_preview'if resume else'upload_preview','batch':c['batch'],
-            'system_write':False,'business_transport':'native_http','requires_independent_readback':True});return 0
     pending=paths['state'].parent/'pending_write.json'
     if resume:
         previous=read_json(pending);v=previous.get('verification',{})
-        if v.get('schema')!=SCHEMA or v.get('input')!=str(input_path) or v.get('input_sha256')!=sha(input_path):raise ValueError('须恢复原HTTP上传pending，不创建新意图')
-    elif pending.exists():raise ValueError('已有未核写入，只恢复原任务')
+        if previous.get('operation')!='invoice:http-upload' or previous.get('case_id')!=c['case_id'] or v.get('schema')!=SCHEMA or v.get('input')!=str(input_path):raise ValueError('须恢复原HTTP上传pending，不创建新意图')
+        from finance_native_create import checked
+        if checked({'path':input_path,'sha256':v['input_sha256']})!=c:
+            raise ValueError('原HTTP上传冻结输入变化')
+    if not c['execute'] or preview:
+        frozen(output,{'ok':True,'state':'upload_resume_preview'if resume else'upload_preview','batch':c['batch'],
+            'system_write':False,'business_transport':'native_http','requires_independent_readback':True});return 0
+    if not resume and pending.exists():raise ValueError('已有未核写入，只恢复原任务')
     runtime=runtime or subprocess.run
     def call(action,label,**extra):
         receipt=folder/(label+'.json');script=receipt.with_suffix('.js')
         text='(async()=>{\n'+code+'\nreturn await reimbursementUploadApi('+json.dumps({**c,'action':action,**extra},ensure_ascii=False)+');})()'
         if receipt.exists():
             old=read_json(receipt)
-            if script.read_text()!=text or old.get('source_sha256')!=hashlib.sha256(text.encode()).hexdigest():raise ValueError('原上传子阶段源码变化')
+            original_script(old,text,path=script,error='原上传子阶段源码变化')
             if old.get('phase')=='script_completed':
                 if old.get('result',{}).get('ok')is not True:
                     if(resume and action=='start'and label=='upload-start'and old.get('result',{}).get('error')=='UPLOAD_API_PENDING_ORIGINAL'
@@ -196,7 +202,11 @@ def run(input_path,output,*,resume=False,preview=False,runtime=None):
                     raise ValueError('原绑定恢复阶段尚未确认，不重新派发')
                 return proof['result']
             recovered=folder/(label+'-original-marker.json')
-            if recovered.exists():body=read_json(recovered)['result']
+            if recovered.exists():
+                proof=read_json(recovered)
+                if proof.get('original_receipt_sha256')!=sha(receipt) or proof.get('script_reexecuted') is not False:
+                    raise ValueError('原上传marker证明变化')
+                body=proof['result']
             else:
                 from finance_backend import assert_original_transport
                 from edge_runtime import read_marker
@@ -245,10 +255,15 @@ def run(input_path,output,*,resume=False,preview=False,runtime=None):
 def verify_ack(paths,previous,read,outcome):
     from assistant_api import read_json
     from reimburse import freeze_upload_batch
-    v=previous['verification'];c=read_json(v['input']);prepared=read_json(v['prepare'])['result']
-    if (v.get('schema')!=SCHEMA or previous.get('operation')!='invoice:http-upload' or sha(v['input'])!=v['input_sha256']
-            or sha(v['prepare'])!=v['prepare_sha256'] or sha(paths['form'])!=v['form_sha256'] or sha(paths['invoices'])!=c['manifest_sha256']
-            or sha(Path(v['input']).parent/'native-upload-adapter.js')!=c['adapter_sha256']):raise ValueError('原HTTP上传冻结证据变化')
+    from finance_frozen_recovery import frozen_text, original_script
+    from finance_native_create import checked
+    v=previous['verification']
+    c=checked({'path':v['input'],'sha256':v['input_sha256']})
+    prepared=checked({'path':v['prepare'],'sha256':v['prepare_sha256']})['result']
+    code=frozen_text(Path(v['input']).parent/'native-upload-adapter.js',c['adapter_sha256'])
+    if (v.get('schema')!=SCHEMA or previous.get('operation')!='invoice:http-upload'
+            or sha(paths['form'])!=v['form_sha256'] or sha(paths['invoices'])!=c['manifest_sha256']):
+        raise ValueError('原HTTP上传冻结证据变化')
     current=freeze_upload_batch(paths,previous['case_id'],c['offset'],c['batch']['count'],expected_userid=c['expected_userid'])
     if current['batch']!=c['batch'] or (upload_sources(paths,current)if c.get('identity_contract')=='code-number-v2'else current['source_invoices'])!=c['sources']:raise ValueError('原HTTP上传来源变化')
     r=read.get('result',{})
@@ -259,11 +274,12 @@ def verify_ack(paths,previous,read,outcome):
     if len(r.get('grids',[]))!=2 or set(grids)!={'53','113'} or any(g.get('complete')is not True or len(g.get('rows',[]))!=g.get('records')for g in grids.values()):raise ValueError('须完整票池及识别明细，不接受首屏')
     if outcome=='not_applied':
         return verify_before_upload(c,v,read)
+    if outcome=='needs_correction' and not (Path(v['input']).parent/'upload-save.json').exists():
+        return verify_rejected_before_save(c,v,read)
     save_path=Path(v['save_receipt']);save=read_json(save_path)
-    code=(Path(v['input']).parent/'native-upload-adapter.js').read_text()
     text='(async()=>{\n'+code+'\nreturn await reimbursementUploadApi('+json.dumps({**c,'action':'save'},ensure_ascii=False)+');})()'
-    if (save_path!=Path(v['input']).parent/'upload-save.json' or save_path.with_suffix('.js').read_text()!=text
-            or save.get('source_sha256')!=hashlib.sha256(text.encode()).hexdigest()):raise ValueError('原保存源码或阶段身份不同')
+    if save_path!=Path(v['input']).parent/'upload-save.json':raise ValueError('原保存阶段身份不同')
+    original_script(save,text,path=save_path.with_suffix('.js'),error='原保存源码或阶段身份不同')
     if (save.get('phase')=='not_dispatched' and save.get('result',{}).get('injection_acknowledged')is False
             and 'tab_window_mismatch'in save.get('result',{}).get('error','')):
         after=read_json(save_path.with_name('upload-save-after-binding.json'))
@@ -320,16 +336,34 @@ def verify_ack(paths,previous,read,outcome):
                    'recognized_invoices':recognized,'buyer_fields_verified':False,'claim_amount_verified':False,'official_tax_receipt_verified':False}
             if len(recognized)==1:entry.update(native_guid=recognized[0]['native_guid'],invoice_number=recognized[0]['invoice_number'])
         accounted.append(entry)
+    confirmed_removals=[]
     if c.get('identity_contract')=='code-number-v2':
         originals={g.lower()for g in prepared['original_guids']}
         current_guids={str(row.get('t.tk_guid','')).lower()for row in grids['53']['rows']}
-        if not originals.issubset(current_guids):raise ValueError('上传前原票池记录消失，须先核对并发变更')
+        missing=originals-current_guids
+        if missing:
+            confirmed_removals=verify_prior_pool_removals(paths,previous,missing)
         added=[str(row.get('t.tk_guid','')).lower()for row in grids['53']['rows']if str(row.get('t.tk_guid','')).lower()not in originals]
         if len(added)!=len(set(added))or set(added)!=guids:raise ValueError('本批出现未登记票据或并发入池，不能宣称原件逐票归账')
     has_errors=any(x['state']=='recognition_error'for x in accounted)
     if outcome!=('needs_correction'if has_errors else'saved'):raise ValueError('识别错误须needs_correction，已认证用saved；未知不得清锁')
     return {'schema':SCHEMA,'phase':'http_save_reconciled_with_errors'if has_errors else'http_save_reconciled','token':c['token'],
-        'batch':c['batch'],'accounted_files':accounted,'independent_http_readback':True,'saved':not has_errors}
+        'batch':c['batch'],'accounted_files':accounted,'independent_http_readback':True,'saved':not has_errors,
+        **({'confirmed_prior_pool_removals':confirmed_removals}if confirmed_removals else{})}
+
+
+def verify_prior_pool_removals(paths,previous,missing):
+    """Reconcile only the exact prior rows the user confirmed removing."""
+    from assistant_api import read_json
+    confirmation=read_json(paths['case']).get('material_context',{}).get('upload_prior_pool_removal')
+    if not isinstance(confirmation,dict) or set(confirmation)!={'upload_input_sha256','guids','user_confirmation'}:
+        raise ValueError('上传前原票池记录消失，须先核对并发变更')
+    guids=confirmation['guids'];source=confirmation['user_confirmation']
+    if (confirmation['upload_input_sha256']!=previous['verification']['input_sha256']
+            or not isinstance(guids,list) or any(not isinstance(g,str)or not re.fullmatch(r'[a-f0-9]{32}',g)for g in guids)
+            or len(guids)!=len(missing) or set(guids)!=missing or not isinstance(source,str) or not source.strip()):
+        raise ValueError('用户确认的旧票删除范围与原上传批次或完整票池回读不符')
+    return sorted(guids)
 
 
 def verify_before_upload(c,verification,read):
@@ -352,6 +386,71 @@ def verify_before_upload(c,verification,read):
             raise ValueError('原本地脚本仍未知，先恢复原marker，不解锁')
     return {'schema':SCHEMA,'phase':'http_upload_not_applied','token':c['token'],'batch':c['batch'],
         'no_upload_dispatched':True,'independent_http_readback':True,'saved':False}
+
+
+def verify_rejected_before_save(c,verification,read):
+    """Account for completed file-upload rejection without claiming uploads never ran.
+
+    Temporary blobs can exist. No invoice-save script may even have been prepared;
+    all original scripts must have stopped, and a fresh full inventory must remain
+    unchanged. Unknown uploads and every post-save state stay locked.
+    """
+    from assistant_api import read_json
+    folder=Path(verification['input']).parent;code=(folder/'native-upload-adapter.js').read_text()
+    if any((folder/name).exists()for name in ['upload-save.js','upload-save.json','upload-finish.js','upload-finish.json']):
+        raise ValueError('已准备保存请求，不能按保存前文件拒绝结束原批次')
+    prepared=read_json(verification['prepare']).get('result',{})
+    if(prepared.get('ok')is not True or prepared.get('complete')is not True or prepared.get('batch')!=c['batch']
+       or prepared.get('sources')!=c['sources'] or prepared.get('definition_sha256')!=c['upload_contract']['definition_sha256']):
+        raise ValueError('缺少同批完整上传前票池依据')
+    prefix='(async()=>{\n'+code+'\nreturn await reimbursementUploadApi('
+    uploads={};rejected=[];ended=[]
+    scripts=[p for p in folder.glob('*.js')if p.name!='native-upload-adapter.js']
+    if not scripts:raise ValueError('缺少已停止的原上传脚本')
+    for script in scripts:
+        text=script.read_text()
+        if not text.startswith(prefix)or not text.endswith(');})()'):raise ValueError('原批次含未知脚本')
+        config=json.loads(text[len(prefix):-len(');})()')]);action=config.get('action')
+        if action not in {'prepare','start','append','upload'}or any(config.get(k)!=value for k,value in c.items()if not(action=='append'and k=='offset')):
+            raise ValueError('原批次含保存或未核阶段')
+        if action=='append':
+            index,offset=config.get('index'),config.get('offset')
+            if type(index)is not int or not 0<=index<len(c['sources'])or type(offset)is not int or offset<0 or offset%131072:
+                raise ValueError('原文件分块索引或偏移不符')
+            raw=Path(c['sources'][index]['path']).read_bytes()[offset:offset+131072]
+            if not raw or base64.b64decode(config.get('base64',''),validate=True)!=raw or hashlib.sha256(raw).hexdigest()!=config.get('chunk_sha256'):
+                raise ValueError('原文件分块字节或SHA不符')
+        receipt=read_json(script.with_suffix('.json'));body=receipt.get('result',{})
+        if(receipt.get('phase')!='script_completed'or receipt.get('source_sha256')!=sha(script)
+           or not receipt.get('executed_at_utc')or datetime.fromisoformat(read['dispatch_intent_at_utc'])<=datetime.fromisoformat(receipt['executed_at_utc'])):
+            raise ValueError('原上传仍未知或独立库存不是新读取')
+        ended.append(action)
+        if body.get('ok')is not True:
+            if action!='upload'or body!={'ok':False,'error':'UPLOAD_API_FILECODE'}:raise ValueError('只接已结束的文件码拒绝，不解除未知上传')
+            rejected.append(config.get('index'));continue
+        if action=='upload':
+            index=config.get('index')
+            if type(index)is not int or index in uploads or not 0<=index<len(c['sources']):raise ValueError('原上传索引重复或越界')
+            files=body.get('files',[]);item=files[index]if len(files)==len(c['sources'])else{}
+            expected=c['batch']['files'][index]
+            if(body.get('token')!=c['token']or body.get('batch')!=c['batch']or body.get('save_dispatched')is not False
+               or any(item.get(k)!=expected[k]for k in ['name','size','sha256'])or item.get('phase')!='upload_received'
+               or not re.fullmatch(r'[a-fA-F0-9]{32}',item.get('filecode',''))):raise ValueError('原临时上传证据不完整')
+            uploads[index]=item['filecode']
+    if(len(rejected)!=1 or type(rejected[0])is not int or not 0<=rejected[0]<len(c['sources'])
+       or set(uploads)!=set(range(rejected[0]))or ended.count('prepare')!=1 or ended.count('start')!=1):
+        raise ValueError('须为连续上传中唯一已结束的文件拒绝')
+    grids={g['funcno']:g for g in read['result']['grids']};rows=grids['53']['rows']
+    original=prepared.get('original_guids',[]);current=[r.get('t.tk_guid')for r in rows]
+    if len(set(original))!=len(original)or len(set(current))!=len(current)or set(current)!=set(original):
+        raise ValueError('保存前后完整票池集合改变，不能结束原批次')
+    names={s['name']for s in c['sources']};codes=set(uploads.values())
+    numbers={n for s in c['sources']for n in s['invoice_numbers']}
+    if any(str(r.get('t.tk_no',''))in numbers for r in rows)or any(r.get('t.show_filename')in names or r.get('t.filesequcode')in codes for r in grids['113']['rows']):
+        raise ValueError('本批已有票据或识别记录，不能按未保存结束')
+    return {'schema':SCHEMA,'phase':'http_upload_rejected_before_invoice_save','token':c['token'],'batch':c['batch'],
+        'uploaded_uncommitted':bool(uploads),'temporary_filecodes':{str(k):v for k,v in uploads.items()},'rejected_file_index':rejected[0],
+        'financial_save_dispatched':False,'independent_http_readback':True,'requires_source_correction':True,'saved':False}
 
 
 

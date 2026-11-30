@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),crypto=require('node:crypto'),path=require('node:path');
-const root=path.join(__dirname,'../tools'),source=['finance_native_protocol.js','finance_native_form.js','finance_applicant_api.js'].map(f=>fs.readFileSync(path.join(root,f),'utf8')).join('\n');
+const root=path.join(__dirname,'../tools'),source=['finance_page_contract.js','finance_native_protocol.js','finance_native_form.js','finance_applicant_api.js'].map(f=>fs.readFileSync(path.join(root,f),'utf8')).join('\n');
 const hash=s=>crypto.createHash('sha256').update(s).digest('hex');
 const canon=v=>Array.isArray(v)?v.map(canon):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canon(v[k])])):v;
 async function run(mode='ok'){
@@ -24,7 +24,18 @@ async function run(mode='ok'){
   if(url==='commonUpdate_responseButtonEvent.action'){sent.push(data);if(mode==='unknown')throw Error('TIMEOUT');state.node='510';return'pass';}
   throw Error('Unexpected endpoint:'+url);
  }};
- const history=()=>[{'t.node_id':'508','t.node_name':'预约流程-申请人','t.appinfo':state.node==='508'?'TEST001-Test':'-','t.operator':state.node==='508'?'':'TEST001','t.op_comment':state.node==='508'?'':'同意'},...(state.node==='508'?[]:[{'t.node_id':'510','t.node_name':'Next approver','t.appinfo':'OTHER-Person','t.operator':''}])];
+ const history=()=>{
+  const applicant={'t.node_id':'508','t.node_name':'预约流程-申请人','t.appinfo':state.node==='508'?'TEST001-Test':'-','t.operator':state.node==='508'?'':'TEST001','t.op_comment':state.node==='508'?'':'同意','t.op_date':'2026-11-06 12:00:01'};
+  const start={'t.node_id':'513','t.node_name':'预约流程-起点活动','t.operator':'TEST001','t.op_comment':'申请人提交申请','t.op_date':'2026-11-06 12:00:00'};
+  const rows=[...(state.node==='508'?[]:[{'t.node_id':'510','t.node_name':'Next approver','t.appinfo':'OTHER-Person','t.operator':'','t.op_date':'2026-11-06 12:00:02'}]),applicant,start];
+  if(mode==='returned_original')rows.push({...applicant,'t.operator':'TEST001','t.appinfo':'-','t.op_comment':'同意','t.op_date':'2026-11-05 12:00:01'},{...start,'t.op_date':'2026-11-05 12:00:00'});
+  if(mode==='missing_cycle_start')rows.pop();
+  if(mode==='other_cycle_owner')start['t.operator']='OTHER';
+  if(mode==='ambiguous_cycle_start')rows.push({...start});
+  if(mode==='unordered_history')start['t.op_date']='2026-11-07 12:00:00';
+  if(mode==='duplicate_current_applicant')rows.splice(1,0,{...applicant});
+  return rows;
+ };
  const context={crypto:crypto.webcrypto,TextEncoder,performance,Date,window:{jQuery:{page:{btn:{generateCmd:handler}},openSign:handler,button:{btnClickFunc:handler}},before_sp_yzm:handler,before_lc_agree:handler,lcpdf_blnew:handler,after_lc_agree:handler,after_lc_agree_bxpdf:handler},createReimbursementHttp:()=>http,ReimbursementHttpReadScope:{run:(_,f)=>f()},ReimbursementHttpValues:{decode:String,moneyCents:v=>Math.round(Number(v)*100)},reimbursementBusinessApi:async()=>({complete:true,bill:{'t.serial_no':'123','t.basetable_key':'123','t.node_id':mode==='stale_list'?'508':state.node,'t.wf_name':'YBX_LC','t.uni_key':'789','t.abst':'Purpose','t.total_amt':'10.00'},sections:[{funcno:'1816',complete:true,rows:history()}],requests:[]}),config};
  vm.createContext(context);vm.runInContext(source,context);
  try{config.prepared=await vm.runInContext('reimbursementApplicantInspect(config)',context);}catch(error){return{error,sent};}
@@ -38,6 +49,8 @@ async function run(mode='ok'){
  const unknown=await run('unknown');assert.equal(unknown.sent.length,1);assert.equal(unknown.result.state,'unknown_original_recovery_required');assert.equal(unknown.result.approval_dispatched,true);
  const stale=await run('stale_list');assert.equal(stale.result.ok,true);assert.equal(stale.readback.completed,true);assert.equal(stale.readback.original.workflow_node_id,'510');assert.equal(stale.readback.original.main_list_node_stale,true);assert.equal(stale.sent.length,1);
  const docs=await run('document_not_ready');assert.equal(docs.result.ok,true);assert.equal(docs.result.documents.documents.length,4);assert(docs.result.documents.documents.every(d=>d.status==='not_ready'));assert.equal(docs.readback.completed,true);
+ const returned=await run('returned_original');assert.equal(returned.sent.length,1);assert.equal(returned.result.ok,true);assert.equal(returned.readback.completed,true);assert.equal(returned.readback.original.workflow_cycle.start_date,'2026-11-06 12:00:00');assert.equal(returned.readback.original.history.filter(r=>r['t.node_id']==='508').length,2);assert.equal(returned.readback.original.workflow_cycle.rows.filter(r=>r['t.node_id']==='508').length,1);assert.equal(returned.result.documents.documents.length,4);
+ for(const mode of ['missing_cycle_start','other_cycle_owner','ambiguous_cycle_start','unordered_history','duplicate_current_applicant']){const r=await run(mode);assert(r.error,mode);assert.equal(r.sent.length,0,mode);}
  assert(!/\.click\s*\(|\.trigger\s*\(|openExternal|activation_(?:updateUser|huoQuCode)/.test(source));
  console.log('Applicant HTTP: fixed original 508, scope/signature/SMS/native guards, no replay on unknown passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

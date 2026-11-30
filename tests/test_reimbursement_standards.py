@@ -49,6 +49,17 @@ class StandardsTests(unittest.TestCase):
         self.assertFalse(result['finance_write_authorized'])
         self.assertEqual(len(select_rules(result['profile'], context(), '2026-10-22')['applied_rules']), 1)
 
+    def test_rule_change_can_update_profile_status_and_pending_questions(self):
+        original = {**profile(), 'pending_questions': ['尚待核对']}
+        request = {**change(), 'profile_status': 'active', 'pending_questions': []}
+        updated = preview_change(original, request)['profile']
+        self.assertEqual(updated['status'], 'active')
+        self.assertEqual(updated['pending_questions'], [])
+        self.assertEqual(original['pending_questions'], ['尚待核对'])
+        for bad in ({'profile_status': 'unknown'}, {'pending_questions': [' ']}):
+            with self.assertRaises(ValueError):
+                preview_change(original, {**request, **bad})
+
     def test_confirmation_and_source_are_required(self):
         for field, value in [('confirmation', None), ('source_refs', ['missing']), ('kind', 'unverified_extract')]:
             p = profile()

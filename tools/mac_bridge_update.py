@@ -5,19 +5,35 @@ import os
 from pathlib import Path
 import re
 import queue
+import sys
 import time
 import uuid
 
 from build_extension import RUNTIME_FILES
 from windows_edge_bridge import atomic_private
-from platform_runtime import is_private_path,process_alive
-import mac_edge_bridge as bridge
+from platform_runtime import _has_reparse, is_private_path, private_path, process_alive
+
+if sys.platform == 'win32':
+    import windows_edge_bridge as bridge
+else:
+    import mac_edge_bridge as bridge
 
 ROOT=Path(__file__).resolve().parents[1]
-STATE=ROOT/'.local/edge-bridge'
+STATE=bridge.STATE if sys.platform == 'win32' else ROOT/'.local/edge-bridge'
 
 
 def digest(raw):return hashlib.sha256(raw).hexdigest()
+
+
+def registered_package_directory(path, state):
+    # An older installation can name the same package through the workspace's compatibility link.
+    folder = Path(path)
+    if not folder.is_absolute() or folder.is_symlink() or not folder.is_dir():
+        raise ValueError('registered_package_path_invalid')
+    folder = folder.resolve()
+    if not folder.is_relative_to((state/'package').resolve()):
+        raise ValueError('registered_package_path_invalid')
+    return folder
 
 
 def materialize(raws,build):
@@ -28,29 +44,43 @@ def materialize(raws,build):
     return result
 
 
+def registered_directory(folder, state):
+    # 迁移后运行副本和旧登记路径可经不同兼容入口指到同一已登记包。
+    return (not folder.is_symlink() and folder.is_dir()
+            and folder.resolve().is_relative_to((state/'package').resolve()))
+
+
 def prepare(installed_review=None):
     current=bridge.status()
-    disconnected=(current.get('ready') is not True and process_alive(current.get('host_pid')) is False)
+    disconnected=(sys.platform != 'win32' and current.get('ready') is not True
+                  and process_alive(current.get('host_pid')) is False)
     if (current.get('ready') is not True and not disconnected) or current.get('synthetic_profile') or current.get('active_request_id'):
         raise ValueError('bridge_not_idle_and_ready')
     if not re.fullmatch('[a-f0-9]{32}',current.get('epoch','')):raise ValueError('bridge_identity_unavailable')
     installation=STATE/'installation.json'
     if installation.is_symlink() or not is_private_path(installation):raise ValueError('installation_not_private')
-    record=json.loads(installation.read_text());folder=Path(record['extension_directory'])
+    record=json.loads(installation.read_text())
+    folder=registered_package_directory(record['extension_directory'], STATE)
     accepted={}
     if installed_review:
+        if sys.platform == 'win32':
+            raise ValueError('Windows扩展更新须与原登记源码逐文件一致')
         review=json.loads(Path(installed_review).read_text())
         if (review.get('schema')!='ustc-installed-source-review-v1' or review.get('installation_sha256')!=digest(installation.read_bytes())
             or review.get('reviewed') is not True or not review.get('reason')):
             raise ValueError('invalid_installed_source_review')
         accepted=review.get('normalized_sha256',{})
-    if not folder.is_relative_to(STATE/'package') or folder.is_symlink() or not folder.is_dir():raise ValueError('registered_package_path_invalid')
+    if not registered_directory(folder, STATE):
+        raise ValueError('registered_package_path_invalid')
+    if sys.platform == 'win32' and not is_private_path(folder):
+        raise ValueError('registered_package_directory_not_private')
     old={}
     for name in RUNTIME_FILES:
         p=folder/name
         # Packaged source is not secret; prior installers may use 0644. Require
         # current-user ownership, no group/world write, and the registered SHA.
-        if p.is_symlink() or not p.is_file() or p.stat().st_uid!=os.getuid() or p.stat().st_mode & 0o022:
+        if not p.is_file() or _has_reparse(p) or (sys.platform != 'win32'
+                and (p.stat().st_uid != os.getuid() or p.stat().st_mode & 0o022)):
             raise ValueError('registered_package_file_invalid')
         raw=p.read_bytes();normalized=raw
         if name=='native_bridge.js':
@@ -58,6 +88,9 @@ def prepare(installed_review=None):
             code=raw.decode();
             if code.count(needle)!=1:raise ValueError('installed_build_binding_invalid')
             normalized=code.replace(needle,'const BUILD_SHA = null;').encode()
+            if sys.platform == 'win32' and digest(normalized) != record['source_sha256'].get(name):
+                # Windows安装器仅对此文件以文本模式写入CRLF。比较原登记的源码字节。
+                normalized = normalized.replace(b'\r\n', b'\n')
         if digest(normalized)!=record['source_sha256'].get(name) and digest(normalized)!=accepted.get(name):
             raise ValueError('installed_package_drift')
         old[name]=raw
@@ -91,14 +124,20 @@ def prepare(installed_review=None):
     updated={**record,'build_sha256':build,'source_sha256':hashes,'host_source_sha256':digest((ROOT/'tools/edge_native_host.py').read_bytes()),
              'previous_build_sha256':record['build_sha256'],'update_method':'registered_extension_fixed_reload'}
     updated['retained_historical_read_intents']=historical
+    if sys.platform == 'win32':
+        host = Path(record['host_source'])
+        if not host.is_file() or _has_reparse(host) or digest(host.read_bytes()) != updated['host_source_sha256']:
+            raise ValueError('registered_windows_host_requires_separate_update')
     return current,record,folder,old,new,updated
 
 
 def check(installed_review=None):
     current,old,folder,before,after,new=prepare(installed_review)
+    # Windows的旧登记没有主机SHA，prepare已直接核对现有主机字节。
+    host_changed = sys.platform != 'win32' and old.get('host_source_sha256') != new['host_source_sha256']
     return {'ok':True,'action':'update_check','current_build':old['build_sha256'],'target_build':new['build_sha256'],
             'files_changed':[n for n in before if before[n]!=after[n]],'registered_directory':str(folder),
-            'host_changed':old.get('host_source_sha256')!=new['host_source_sha256'],'automatic_reload_supported':True,
+            'host_changed':host_changed,'automatic_reload_supported':True,
             'connection_ready':current.get('ready') is True,'reconnect_needed':current.get('ready') is not True,
             'browser_settings_page_accessed':False,'system_write':False,'update_performed':False}
 
@@ -106,7 +145,9 @@ def check(installed_review=None):
 def _write_bytes(path,raw):
     tmp=path.with_name(path.name+'.update-'+uuid.uuid4().hex)
     try:
-        with tmp.open('xb')as stream:tmp.chmod(0o600);stream.write(raw)
+        with tmp.open('xb') as stream:
+            private_path(tmp)
+            stream.write(raw)
         tmp.replace(path)
     finally:tmp.unlink(missing_ok=True)
 
@@ -130,8 +171,7 @@ def recover_stale_handshake(hello,installed,messages,output_stream,state):
             or set(receipt.get('expected_file_sha256',{}))!=set(RUNTIME_FILES)):
             return False
         folder=Path(receipt['registered_directory'])
-        if (str(folder)!=installed.get('extension_directory') or not folder.is_relative_to(state/'package')
-            or folder.is_symlink() or any((folder/n).is_symlink() or digest((folder/n).read_bytes())!=value for n,value in receipt['expected_file_sha256'].items())):
+        if (str(folder)!=installed.get('extension_directory') or not registered_directory(folder, state) or any((folder/n).is_symlink() or digest((folder/n).read_bytes())!=value for n,value in receipt['expected_file_sha256'].items())):
             return False
         request_id=uuid.uuid4().hex
         receipt.update(reload_requested=True,phase='handshake_reload_intent',handshake_reload_request_id=request_id,
@@ -166,11 +206,15 @@ def verify(output,timeout=35):
         if (current.get('ready') is True and current.get('build_sha256')==receipt['target_build']
             and current.get('epoch')!=receipt['previous_epoch']):
             folder=Path(receipt['registered_directory'])
-            if not folder.is_relative_to(STATE/'package') or any(digest((folder/n).read_bytes())!=value for n,value in receipt['expected_file_sha256'].items()):
+            if not registered_directory(folder, STATE) or any(digest((folder/n).read_bytes())!=value for n,value in receipt['expected_file_sha256'].items()):
                 raise ValueError('updated_package_readback_mismatch')
-            ping=bridge.ping()
+            ping = bridge.request('ping') if sys.platform == 'win32' else bridge.ping()
+            if ping.get('pong') is not True:
+                raise ValueError('updated_bridge_ping_unverified')
+            secure = (current.get('auth_transport_alive') and current.get('auth_pipe_acl_verified')
+                      if sys.platform == 'win32' else current.get('secure_password_transport_available'))
             receipt.update(ok=True,phase='verified',new_epoch=current['epoch'],new_host_pid=current['host_pid'],
-                           secure_password_transport_available=current.get('secure_password_transport_available') is True,
+                           secure_password_transport_available=secure is True,
                            ping_verified=ping.get('pong') is True,updated_at=time.time())
             atomic_private(output,receipt);return receipt
         if time.monotonic()>=deadline:
@@ -185,7 +229,7 @@ def apply(output,installed_review=None):
     if output.exists():raise ValueError('update_receipt_exists_use_verify')
     with browser_lock():
         current,old,folder,before,after,new=prepare(installed_review)
-        update_id=uuid.uuid4().hex;backup=STATE/'update-backups'/update_id;backup.mkdir(parents=True);backup.chmod(0o700)
+        update_id=uuid.uuid4().hex;backup=STATE/'update-backups'/update_id;backup.mkdir(parents=True);private_path(backup)
         for name,raw in before.items():_write_bytes(backup/name,raw)
         atomic_private(backup/'installation.json',old)
         receipt={'schema':'ustc-mac-bridge-update-v1','ok':False,'phase':'prepared','update_id':update_id,

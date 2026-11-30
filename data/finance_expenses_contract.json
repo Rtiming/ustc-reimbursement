@@ -5,5 +5,14 @@
   "funcno": "307",
   "save_button": "ED8B3D462316467E9F69E4E305414508",
   "native_source": "school WF_YBX W216 and grid.fn.getDataByColumns; checked 2026-10-28",
-  "write_route": "stage/expenses"
+  "write_route": "stage/expenses",
+  "normalizers": {},
+  "history": [
+    {
+      "kind": "migration",
+      "date": "2026-11-29",
+      "baseline": "802aad0",
+      "conclusion": "沿用已固定的SHA及指纹口径，新增规范化声明和换版历史"
+    }
+  ]
 }

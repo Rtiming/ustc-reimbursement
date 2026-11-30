@@ -103,6 +103,11 @@ async def check_mcp(root, material, workspace):
         assert discovery['platform']['registration_checked'] is False
         assert discovery['platform']['bridge_status_checked'] is False
         assert 'registration_path' not in discovery['platform']
+        services = await invoke('reimbursement_services', {'query': '国内差旅', 'purpose': 'prepare'})
+        assert services['status'] == 'needs_case' and not services['system_write']
+        assert services['next_action']['tool'] == 'reimbursement_cases'
+        unsupported = await invoke('reimbursement_services', {'query': '借款'})
+        assert unsupported['status'] == 'needs_adapter' and not unsupported['financial_action_started']
         empty = await invoke('reimbursement_cases', {})
         assert empty['cases'] == []
         guide = await invoke('reimbursement_guide', {'topic': 'quickstart'})

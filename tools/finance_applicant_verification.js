@@ -1,7 +1,7 @@
 /* Human SMS handoff only. No automatic opinion, approval, SMS send or code read. */
 async function reimbursementApplicantVerification(c) {
   const requests=[],h=createReimbursementHttp(c.expected_userid,{prefix:'APPLICANT_VERIFICATION',requests,timeout:15000,allowed:['definition','applicantVerificationStatus']});
-  const hash=async s=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)))].map(n=>n.toString(16).padStart(2,'0')).join('');
+  const hash=ReimbursementPageContract.sha256;
   const visible=e=>!!e?.getClientRects().length,$=window.jQuery;
   if(c.authorized!==true||c.approval_opinion!=='同意')throw Error('APPLICANT_AUTHORITY_REQUIRED');
   for(const [actual,expected]of [[String(window.before_sp_yzm),c.contract.verification_guard_sha256],[String(window.before_lc_agree),c.contract.agreement_guard_sha256],[String(window.yzm_jy_1362),c.contract.verification_callback_sha256],[String($.page.openExternal),c.contract.page_open_external_sha256],[String($.UC.setData),c.contract.context_set_data_sha256]])

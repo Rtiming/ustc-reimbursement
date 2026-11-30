@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 import json
 import time
 from pathlib import Path
@@ -58,4 +59,6 @@ def main():
     print(json.dumps({k:v for k,v in result.items() if k!='results'},ensure_ascii=False))
 
 
-if __name__ == '__main__':main()
+if __name__ == '__main__':
+    from workflow_report import reported_main
+    raise SystemExit(reported_main('category_review', 'candidates', main, root=Path(__file__).resolve().parents[1], execute='--execute' in sys.argv))

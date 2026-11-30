@@ -237,5 +237,6 @@ def main() -> int:
         return 1
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+if __name__ == '__main__':
+    from workflow_report import reported_main
+    raise SystemExit(reported_main('ledger_workflow', 'run', main, root=Path(__file__).resolve().parents[1], execute='--apply' in sys.argv))

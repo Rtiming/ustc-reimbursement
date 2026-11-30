@@ -18,5 +18,14 @@
   "callbacks": {
     "before_apply_list_dtl": "a39d8062f22eac6da123374a8e136b2247fcf9edd2f2e7b0a3f1617eebf80869",
     "after_apply_list_dtl": "89f4476b0fdbe242e53dbc38bec8255d5b36756c59266a413d1d6421da996821"
-  }
+  },
+  "normalizers": {},
+  "history": [
+    {
+      "kind": "migration",
+      "date": "2026-11-29",
+      "baseline": "802aad0",
+      "conclusion": "沿用已固定的SHA及指纹口径，新增规范化声明和换版历史"
+    }
+  ]
 }

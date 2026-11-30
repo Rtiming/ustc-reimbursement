@@ -6,7 +6,7 @@ async function reimbursementStaffLookup(c){
   const definition=await http.post('loadDefinition.action?type=W',{winno:'43',projid:'WF_YBX'});
   const canonical=ReimbursementNativeForm.canonical;
   const projected=Object.fromEntries(['wins','funcs','funcMap','actMap'].map(k=>[k,definition[k]]));
-  const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(canonical(projected)))))].map(n=>n.toString(16).padStart(2,'0')).join('');
+  const hash=await ReimbursementPageContract.sha256(JSON.stringify(canonical(projected)));
   if(hash!==c.basic_contract.definition_sha256)throw Error('STAFF_API_DEFINITION_CHANGED');
   const form=definition.funcs.filter(f=>String(f.funcno)==='60');
   const fields=form.length===1?form[0].formFields.filter(f=>f.id==='t-lc_accepter'):[];

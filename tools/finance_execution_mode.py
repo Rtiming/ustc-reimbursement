@@ -44,7 +44,7 @@ def prepare_focus(request, case_path, job_folder):
     mode=validate_mode(case.get('material_context',{}).get('execution_mode'),request['case_id'])
     params=request.get('parameters',{});tab=params.get('tab_id')
     if (mode['mode']!='full_control' or request['operation'] not in FINANCE_OPERATIONS or not tab
-            or params.get('action') in {'restore-context','new-interface','recover-interface'}
+            or params.get('action') in {'restore-context','new-interface','recover-interface','resume-login','portal','sessions','fresh-session'}
             or (not request.get('execute') and request['operation'] not in {'read_system','access','invoice_verification'})):
         return None
     if transport_identity().get('backend')!='edge_applescript':
@@ -77,8 +77,9 @@ def prepare_focus(request, case_path, job_folder):
     if needs_backend and hits[0]['path']=='https://cwzh.ustc.edu.cn/YBX/main.jsp':
         from finance_session import check_page
         userid=params.get('expected_userid') or params.get('plan',{}).get('expected_userid')
-        config=folder.parents[3]/'data/finance_access.json'
-        if not userid and config.exists():userid=read_json(config).get('username')
+        if not userid:
+            from finance_account import configured_account
+            configured=configured_account(folder.parents[3]);userid=configured.userid if configured else None
         if not userid:raise ValueError('执行前须明确本机财务登录人')
         health=check_page(request['case_id'],str(tab),userid,folder/'execution-health.json')
         if not preflight_ready(request,health):

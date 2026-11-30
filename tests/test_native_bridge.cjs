@@ -14,6 +14,7 @@ function harness(options={}) {
     {id: 12, windowId: 1, url: 'https://id.ustc.edu.cn/cas/login?service=https%3A%2F%2Fcwzh.ustc.edu.cn%2FWFManager%2Fhome2.jsp', active: false},
     {id: 13, windowId: 1, url: 'https://cwzh.ustc.edu.cn.evil.invalid/YBX/main.jsp', active: false},
   ];
+  if(options.financeUrl)tabs.find(t=>t.id===11).url=options.financeUrl;
   const event = () => ({addListener() {}});
   const window = () => ({id: 1, type: 'normal', state: 'normal', focused: !!state.focused, tabs: tabs.map(t => ({...t, active: t.id === state.active}))});
   const chrome = {
@@ -39,6 +40,37 @@ function harness(options={}) {
 
 (async () => {
   const a = harness();
+  const epoch='f'.repeat(32);
+  const observe = async (browser,id) => JSON.parse(await browser.call('portal-access',
+    {action:'observe-login',tab_id:id,expected_window_id:'1',expected_epoch:epoch},undefined,epoch));
+  const cas=await observe(a,'12');
+  assert.equal(cas.state,'owner_login_pending'); assert.equal(cas.login_verified,false);
+  assert.equal(a.state.scripts.length,0,'CAS observation reads no fields, including one-time codes');
+  const home=harness({financeUrl:'http://cwzh.ustc.edu.cn/WFManager/home2.jsp'});
+  assert.equal((await observe(home,'11')).state,'finance_home');assert.deepEqual(home.state.updated,[]);
+  const business=harness(); const page={location:new URL(ENTRY),$:{getProjID:()=>'WF_YBX'}};
+  business.context.chrome.scripting.executeScript=async ({func})=>[{result:vm.runInNewContext('('+func.toString()+')()',page)}];
+  assert.equal((await observe(business,'11')).login_verified,true);
+  page.$.getProjID=()=>'OTHER';assert.equal((await observe(business,'11')).state,'finance_loading');
+  page.location=new URL('https://unregistered.invalid/private');assert.equal((await observe(business,'11')).login_verified,false);
+  assert.deepEqual(business.state.created,[]);assert.deepEqual(business.state.updated,[]);
+  const frozenOwner=harness({frozen:true});assert.equal((await observe(frozenOwner,'11')).state,'original_tab_loading');
+  assert.deepEqual(frozenOwner.state.updated,[]);assert.deepEqual(frozenOwner.state.created,[]);
+  const closing = harness();
+  const expired = {tab_id:'12', expected_window_id:'1', expected_epoch:epoch,
+    path:'https://id.ustc.edu.cn/cas/login', active:false, frozen:null, discarded:false};
+  await assert.rejects(closing.call('tidy-close-tab', expired, undefined, 'e'.repeat(32)), /tab_namespace_mismatch/);
+  closing.state.active = 12;
+  closing.state.focused = true;
+  assert.equal((await closing.call('inventory')).session_tabs.find(t => t.tab_id === '12').foreground, true);
+  await assert.rejects(closing.call('tidy-close-tab', {...expired, active:true}, undefined, epoch), /user_selection_changed/);
+  closing.state.active = 10;
+  assert.equal((await closing.call('tidy-close-tab', expired, undefined, epoch)).closed, true);
+  const closedProof = await closing.call('inventory');
+  assert(!closedProof.all_tab_ids.includes('12'));
+  assert(closedProof.all_tab_ids.includes('10'));
+  await assert.rejects(closing.call('tidy-close-tab', {...expired, tab_id:'10'}, undefined, epoch),
+    /finance_tab_not_unique_or_wrong_origin/);
   const inventory = await a.call('inventory');
   assert.deepEqual(Array.from(inventory.tabs, x => x.tab_id), ['11', '12']);
   assert.deepEqual(Array.from(inventory.all_tab_ids), ['10','11','12','13']);
@@ -54,9 +86,31 @@ function harness(options={}) {
   assert.equal(await a.call('evaluate', {tab_id: '11', scope: 'finance', source: 'fixture'}), 'fixture-result');
   assert.equal(a.state.scripts[0].target.tabId, 11); assert.equal(a.state.scripts[0].world, 'MAIN');
   assert.equal(a.state.scripts[0].injectImmediately,true);
+  const portal=harness({financeUrl:'https://cwzh.ustc.edu.cn/WFManager/home2.jsp'});
+  assert.equal(await portal.call('portal-access',{tab_id:'11',expected_window_id:'1',action:'inspect'}),'fixture-result');
+  assert.equal(portal.state.scripts[0].args[0],'inspect');assert(!String(portal.state.scripts[0].func).includes('eval('));
+  await assert.rejects(portal.call('portal-access',{tab_id:'11',action:'arbitrary'}),/invalid_evaluate/);
+  await assert.rejects(a.call('portal-access',{tab_id:'11',action:'enter'}),/wrong_origin/);
+  const http = harness({financeUrl:'http://cwzh.ustc.edu.cn/WFManager/home2.jsp;jsessionid=fixture?ticket=private'});
+  const inspect = JSON.parse(await http.call('portal-access',{tab_id:'11',action:'inspect'}));
+  assert.equal(inspect.path,'http://cwzh.ustc.edu.cn/WFManager/home2.jsp');
+  await assert.rejects(http.call('portal-access',{tab_id:'11',action:'enter'}),/wrong_origin/);
+  assert.equal(JSON.parse(await http.call('portal-access',{tab_id:'11',action:'upgrade'})).state,'secure_finance_entry');
+  assert.deepEqual(http.state.updated,[{id:11,url:'https://cwzh.ustc.edu.cn/WFManager/home2.jsp'}]);
+  assert.equal(http.state.active,10);assert.equal(http.state.scripts.length,0);
+  await assert.rejects(a.call('portal-access',{tab_id:'13',action:'upgrade'}),/wrong_origin/);
+  await assert.rejects(portal.call('portal-access',{tab_id:'11',action:'upgrade'}),/wrong_origin/);
   const frozen=harness({frozen:true});const woke=await frozen.call('wake-finance-tab',{tab_id:'11',expected_window_id:'1'});
   assert.equal(woke.woken,true);assert.equal(woke.foreground_requested,false);assert.equal(woke.business_replayed,false);assert.equal(frozen.state.scripts.length,0);
   assert.equal(frozen.state.active,11);assert.equal(frozen.state.autoDiscardable,false);
+  const legacyUrl = 'https://cwzh.ustc.edu.cn/WF_YB4_6/main.jsp';
+  const legacyFrozen = harness({frozen:true,financeUrl:legacyUrl});
+  assert.equal(await legacyFrozen.call('evaluate',{tab_id:'11',expected_window_id:'1',scope:'access',source:'fixed access check'}),'fixture-result');
+  assert.equal(legacyFrozen.state.frozen,false);
+  await assert.rejects(legacyFrozen.call('evaluate',{tab_id:'11',scope:'finance',source:'not a modern page'}),/wrong_origin/);
+  const insecureLegacy = harness({frozen:true,financeUrl:legacyUrl.replace('https:','http:')});
+  await assert.rejects(insecureLegacy.call('evaluate',{tab_id:'11',scope:'access',source:'fixed access check'}),/wrong_origin/);
+  assert.equal(insecureLegacy.state.scripts.length,0);
   const inactive=harness();inactive.state.frozen=true;await assert.rejects(inactive.call('wake-finance-tab',{tab_id:'11',expected_window_id:'1'}),/user_selection_changed/);assert.equal(inactive.state.updated.length,0);
   const hard=harness({frozen:true,hardFrozen:true});await assert.rejects(hard.call('wake-finance-tab',{tab_id:'11',expected_window_id:'1'}),/frozen_tab_not_woken/);
   assert.equal(hard.state.scripts.length,0);
@@ -65,6 +119,14 @@ function harness(options={}) {
   assert.equal(moved.tab_id,'11');assert.equal(moved.window_id,'2');assert.equal(moved.woken,true);
   assert.equal(isolated.state.created[0].tabId,11);assert.equal(isolated.state.created[0].focused,false);
   assert.equal(isolated.state.created[0].url,undefined);assert.equal(isolated.state.scripts.length,0);
+  const authUrl='https://id.ustc.edu.cn/cas/login?service=https%3A%2F%2Fcwzh.ustc.edu.cn%2FWFManager%2Fhome2.jsp';
+  const auth=harness({frozen:true,hardFrozen:true,isolated:true,financeUrl:authUrl});
+  await assert.rejects(auth.call('relocate-finance-tab',{tab_id:'11',expected_window_id:'1'}),/wrong_origin/);
+  const authMoved=await auth.call('relocate-finance-tab',{tab_id:'11',expected_window_id:'1',scope:'access'});
+  assert.equal(authMoved.woken,true);assert.equal(auth.state.scripts.length,0);assert.equal(auth.state.created[0].url,undefined);
+  const other=harness({frozen:true,isolated:true,financeUrl:'https://cwzh.ustc.edu.cn/unrelated.jsp'});
+  await assert.rejects(other.call('relocate-finance-tab',{tab_id:'11',expected_window_id:'1',scope:'access'}),/wrong_origin/);
+  assert.equal(other.state.created.length,0);
   const stuck=harness({frozen:true,hardFrozen:true,isolated:true,remainFrozen:true});
   const retained=await stuck.call('relocate-finance-tab',{tab_id:'11',expected_window_id:'1'});
   assert.equal(retained.relocated,true);assert.equal(retained.woken,false);assert.equal(retained.window_id,'2');

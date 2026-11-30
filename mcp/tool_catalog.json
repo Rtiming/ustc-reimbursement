@@ -123,7 +123,7 @@
     },
     {
       "name": "reimbursement_capabilities",
-      "description": "不知道从哪里开始先调用。材料/规范/OCR发现仅返回离线工具，不探测用户浏览器资料；财务/导出才检查正式桥接线。均不启动浏览器或改写单据。",
+      "description": "不知道从哪里开始先调用。business选择财务业务及待适配路线；材料/规范/OCR/业务导航仅离线发现，不探测用户浏览器资料；财务/导出才检查正式桥接线。均不启动浏览器或改写单据。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -135,7 +135,8 @@
               "rules",
               "ocr",
               "finance",
-              "export"
+              "export",
+              "business"
             ],
             "title": "Intent",
             "type": "string"
@@ -146,6 +147,66 @@
       "outputSchema": {
         "additionalProperties": true,
         "title": "reimbursement_capabilitiesDictOutput",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "reimbursement_services",
+      "description": "统一财务查询与办理入口。用中文关键词找业务；purpose为查询query、准备prepare、续办resume或交付deliver。返回候选、缺项和已有正式工具的next_action；指定case_id时只核本案登记并交overview处理原任务。不会探测浏览器、新建案件、建单、提交、审批或付款；未适配业务明确返回needs_adapter。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "default": "",
+            "title": "Query",
+            "type": "string"
+          },
+          "service_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Service Id"
+          },
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Case Id"
+          },
+          "purpose": {
+            "default": "query",
+            "enum": [
+              "query",
+              "prepare",
+              "resume",
+              "deliver"
+            ],
+            "title": "Purpose",
+            "type": "string"
+          }
+        },
+        "title": "reimbursement_servicesArguments"
+      },
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "reimbursement_servicesDictOutput",
         "type": "object"
       },
       "annotations": {
@@ -198,6 +259,183 @@
       "outputSchema": {
         "additionalProperties": true,
         "title": "reimbursement_material_reviewDictOutput",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "reimbursement_standards_read",
+      "description": "读取material-root内的独立规范JSON（profile_file），或按library_root和profile_id读取已登记规范及SHA。只给library_root可列专项。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "library_root": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Library Root"
+          },
+          "profile_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile Id"
+          },
+          "profile_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile File"
+          }
+        },
+        "title": "reimbursement_standards_readArguments"
+      },
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "reimbursement_standards_readDictOutput",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "reimbursement_standards_init",
+      "description": "为新用户预览或建立全新私人规范库，含共用与专项空模板；已有目录不覆盖，不预置规则确认、账号或财务授权。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "library_root": {
+            "title": "Library Root",
+            "type": "string"
+          },
+          "profile_id": {
+            "title": "Profile Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "mode": {
+            "default": "student_activity",
+            "enum": [
+              "student_activity",
+              "research_purchase",
+              "travel"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "execute": {
+            "default": false,
+            "title": "Execute",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "library_root",
+          "profile_id",
+          "title"
+        ],
+        "title": "reimbursement_standards_initArguments"
+      },
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "reimbursement_standards_initDictOutput",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "reimbursement_standards_add_profile",
+      "description": "在已有私人库追加空专项。先预览，再以原registry SHA执行；只引用已登记父模式，不覆盖已有专项或自动确认规则。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "library_root": {
+            "title": "Library Root",
+            "type": "string"
+          },
+          "profile_id": {
+            "title": "Profile Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "parent_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent Ids"
+          },
+          "execute": {
+            "default": false,
+            "title": "Execute",
+            "type": "boolean"
+          },
+          "expected_registry_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Registry Sha256"
+          }
+        },
+        "required": [
+          "library_root",
+          "profile_id",
+          "title"
+        ],
+        "title": "reimbursement_standards_add_profileArguments"
+      },
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "reimbursement_standards_add_profileDictOutput",
         "type": "object"
       },
       "annotations": {
@@ -632,171 +870,6 @@
       }
     },
     {
-      "name": "reimbursement_standards_read",
-      "description": "读取material-root内规范库；不填profile_id先列专项，选定后返回规范及SHA。不能用人名自动套旧案。",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "library_root": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Library Root"
-          },
-          "profile_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Profile Id"
-          }
-        },
-        "title": "reimbursement_standards_readArguments"
-      },
-      "outputSchema": {
-        "additionalProperties": true,
-        "title": "reimbursement_standards_readDictOutput",
-        "type": "object"
-      },
-      "annotations": {
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "openWorldHint": false
-      }
-    },
-    {
-      "name": "reimbursement_standards_init",
-      "description": "为新用户预览或建立全新私人规范库，含共用与专项空模板；已有目录不覆盖，不预置规则确认、账号或财务授权。",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "library_root": {
-            "title": "Library Root",
-            "type": "string"
-          },
-          "profile_id": {
-            "title": "Profile Id",
-            "type": "string"
-          },
-          "title": {
-            "title": "Title",
-            "type": "string"
-          },
-          "mode": {
-            "default": "student_activity",
-            "enum": [
-              "student_activity",
-              "research_purchase",
-              "travel"
-            ],
-            "title": "Mode",
-            "type": "string"
-          },
-          "execute": {
-            "default": false,
-            "title": "Execute",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "library_root",
-          "profile_id",
-          "title"
-        ],
-        "title": "reimbursement_standards_initArguments"
-      },
-      "outputSchema": {
-        "additionalProperties": true,
-        "title": "reimbursement_standards_initDictOutput",
-        "type": "object"
-      },
-      "annotations": {
-        "readOnlyHint": false,
-        "destructiveHint": false,
-        "openWorldHint": false
-      }
-    },
-    {
-      "name": "reimbursement_standards_add_profile",
-      "description": "在已有私人库追加空专项。先预览，再以原registry SHA执行；只引用已登记父模式，不覆盖已有专项或自动确认规则。",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "library_root": {
-            "title": "Library Root",
-            "type": "string"
-          },
-          "profile_id": {
-            "title": "Profile Id",
-            "type": "string"
-          },
-          "title": {
-            "title": "Title",
-            "type": "string"
-          },
-          "parent_ids": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Parent Ids"
-          },
-          "execute": {
-            "default": false,
-            "title": "Execute",
-            "type": "boolean"
-          },
-          "expected_registry_sha256": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Expected Registry Sha256"
-          }
-        },
-        "required": [
-          "library_root",
-          "profile_id",
-          "title"
-        ],
-        "title": "reimbursement_standards_add_profileArguments"
-      },
-      "outputSchema": {
-        "additionalProperties": true,
-        "title": "reimbursement_standards_add_profileDictOutput",
-        "type": "object"
-      },
-      "annotations": {
-        "readOnlyHint": false,
-        "destructiveHint": false,
-        "openWorldHint": false
-      }
-    },
-    {
       "name": "reimbursement_standards_change",
       "description": "增补/修订/停用专项规则，默认预览。真实写须刚回读SHA、来源、理由与确认，保留版本和审计；不写财务。合同见guide standards。",
       "inputSchema": {
@@ -853,17 +926,33 @@
     },
     {
       "name": "reimbursement_standards_select",
-      "description": "按本案范围和YYYY-MM-DD业务日期选已确认规则；未知、冲突及未确认分别列出，不自动取得财务授权。",
+      "description": "按本案范围context和YYYY-MM-DD业务日期as_of选已确认规则。规范来源二选一：独立profile_file，或library_root和profile_id。",
       "inputSchema": {
         "type": "object",
         "properties": {
           "library_root": {
-            "title": "Library Root",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Library Root"
           },
           "profile_id": {
-            "title": "Profile Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile Id"
           },
           "context": {
             "additionalProperties": true,
@@ -873,11 +962,21 @@
           "as_of": {
             "title": "As Of",
             "type": "string"
+          },
+          "profile_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile File"
           }
         },
         "required": [
-          "library_root",
-          "profile_id",
           "context",
           "as_of"
         ],
@@ -936,17 +1035,33 @@
     },
     {
       "name": "reimbursement_prepare_batch",
-      "description": "新批次优先调用：自动选用已登记专项生成规划参数，再检查归一化材料、分单和导出计划。data不另写policy；不支持或未知规则明确阻塞，不写财务。",
+      "description": "给规范来源（profile_file或library_root和profile_id）、context、as_of及归一化材料data。工具编译已支持规则，未接入的必需规则明确列出，不写财务。",
       "inputSchema": {
         "type": "object",
         "properties": {
           "library_root": {
-            "title": "Library Root",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Library Root"
           },
           "profile_id": {
-            "title": "Profile Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile Id"
           },
           "context": {
             "additionalProperties": true,
@@ -973,11 +1088,21 @@
             ],
             "default": null,
             "title": "Export Root"
+          },
+          "profile_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile File"
           }
         },
         "required": [
-          "library_root",
-          "profile_id",
           "context",
           "as_of",
           "data"
@@ -997,17 +1122,33 @@
     },
     {
       "name": "reimbursement_prepare_batch_file",
-      "description": "大量材料优先此入口：读取已授权归一化JSON，自动按已选规范规划；可写全新JSON结果，返回摘要/缺项/SHA，模型无需把所有票据抄进参数。原输入不改，不写财务。",
+      "description": "给规范来源（profile_file或library_root和profile_id）、context、as_of及归一化材料input_path。可写全新JSON结果，原输入不改，不写财务。",
       "inputSchema": {
         "type": "object",
         "properties": {
           "library_root": {
-            "title": "Library Root",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Library Root"
           },
           "profile_id": {
-            "title": "Profile Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile Id"
           },
           "context": {
             "additionalProperties": true,
@@ -1045,11 +1186,21 @@
             ],
             "default": null,
             "title": "Export Root"
+          },
+          "profile_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile File"
           }
         },
         "required": [
-          "library_root",
-          "profile_id",
           "context",
           "as_of",
           "input_path"
@@ -1389,8 +1540,127 @@
       }
     },
     {
+      "name": "reimbursement_bill_batch",
+      "description": "不登记批次，按账号导出审批后的报销单并合成一个PDF（action=export，with_invoices含发票），或把挂单信息存Excel（action=pending）。财务已处理的单不打印。默认只校验参数，执行返回job_id后查result，问题在run_report里写明环节、原因和下一步。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "case_id": {
+            "title": "Case Id",
+            "type": "string"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "expected_userid": {
+            "title": "Expected Userid",
+            "type": "string"
+          },
+          "output_root": {
+            "title": "Output Root",
+            "type": "string"
+          },
+          "action": {
+            "default": "export",
+            "title": "Action",
+            "type": "string"
+          },
+          "with_invoices": {
+            "default": false,
+            "title": "With Invoices",
+            "type": "boolean"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Since"
+          },
+          "until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Until"
+          },
+          "serials": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Serials"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          },
+          "scope": {
+            "default": "all",
+            "title": "Scope",
+            "type": "string"
+          },
+          "refresh": {
+            "default": false,
+            "title": "Refresh",
+            "type": "boolean"
+          },
+          "execute": {
+            "default": false,
+            "title": "Execute",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "case_id",
+          "request_id",
+          "expected_userid",
+          "output_root"
+        ],
+        "title": "reimbursement_bill_batchArguments"
+      },
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "reimbursement_bill_batchDictOutput",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
       "name": "reimbursement_business",
-      "description": "固定HTTP：bills-list完整本人单据；approvals-list完整当前审批人清单（角色来自原生记录，不能推定权限）；bill-read读取基本/经费/支出/支付/审批/劳务/说明/预审/已归属票据；invoices-list读取日常票池，recognition-list读取识别明细，invoice-inventory完整读取两者用于上传后回读；upload-prepare核第一批真实原件但不上传；create-prepare核学校建单定义、模板及默认值，不创建；definitions核原生定义；basic/payments/notes/pre-review-prepare核本案原字段和变更计划，不保存；bills-export引用完整清单source_job_id导出原生EXCEL/PDF并逐单逐列核验，bills-export-recover引用原导出job只收取已生成文件；print-coverage核待投递覆盖；reference-bill-read凭同案完整本人清单source_job_id及reference_serial只读查历史单，不绑定本案或提供保存来源；domain=archive-summary保留七个完整摘要域，票据与分配另读；staff-lookup按staff_query教工号查询当前教师，不绑定单号、不保存。无点击、不审批。",
+      "description": "固定HTTP：bills-list完整本人单据；bill-read读取基本/经费/支出/支付/审批/劳务/说明/预审/已归属票据；domain=circulation读取“查看报销流转”的财务挂单和退回原备注；invoices-list读取日常票池，recognition-list读取识别明细，invoice-inventory完整读取两者用于上传后回读；upload-prepare核第一批真实原件但不上传；create-prepare核学校建单定义、模板及默认值，不创建；definitions核原生定义；basic/payments/notes/pre-review-prepare核本案原字段和变更计划，不保存；bills-export引用完整清单source_job_id导出原生EXCEL/PDF并逐单逐列核验，bills-export-recover引用原导出job只收取已生成文件；print-coverage核待投递覆盖；reference-bill-read凭同案完整本人清单source_job_id及reference_serial只读查历史单，不绑定本案或提供保存来源；domain=archive-summary保留七个完整摘要域，票据与分配另读；staff-lookup按staff_query教工号查询当前教师，不绑定单号、不保存。无点击、不审批。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1503,6 +1773,59 @@
       },
       "annotations": {
         "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "reimbursement_categories",
+      "description": "凭同案完整category-candidates回执规划科目。默认冻结到本地form.expense_categories，freeze=false只预览。全程离线，保存及回读仍走stage categories。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "case_id": {
+            "title": "Case Id",
+            "type": "string"
+          },
+          "action": {
+            "const": "plan",
+            "title": "Action",
+            "type": "string"
+          },
+          "source_job_id": {
+            "title": "Source Job Id",
+            "type": "string"
+          },
+          "source_artifact_id": {
+            "title": "Source Artifact Id",
+            "type": "string"
+          },
+          "expected_revision": {
+            "title": "Expected Revision",
+            "type": "string"
+          },
+          "freeze": {
+            "default": true,
+            "title": "Freeze",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "case_id",
+          "action",
+          "source_job_id",
+          "source_artifact_id",
+          "expected_revision"
+        ],
+        "title": "reimbursement_categoriesArguments"
+      },
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "reimbursement_categoriesDictOutput",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
         "destructiveHint": false,
         "openWorldHint": false
       }
@@ -1732,7 +2055,7 @@
     },
     {
       "name": "reimbursement_cases",
-      "description": "列出项目内案件及本地状态。先明确case_id；不默认拿四川线旧案作为新案。",
+      "description": "列出项目内案件及本地状态。先明确case_id；不默认拿旧案作为新案。",
       "inputSchema": {
         "type": "object",
         "properties": {},
@@ -1804,11 +2127,14 @@
               "intake",
               "planning",
               "export",
+              "bills",
               "windows",
               "ocr",
               "remuneration",
               "execution",
               "business",
+              "services",
+              "actions",
               "batch-workflow",
               "configuration",
               "security"
@@ -2135,6 +2461,18 @@
             "default": true,
             "title": "Record Only",
             "type": "boolean"
+          },
+          "notes_xtype": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Notes Xtype"
           }
         },
         "required": [
@@ -2531,7 +2869,7 @@
     },
     {
       "name": "reimbursement_access",
-      "description": "财务检查、登录和本案薪酬办理。full_control按授权定位财务页；new-interface可separate_window，restore-context恢复本案上下文。薪酬经SHA原件、人员查询、添加和独立清单回读后建单；添加及建单须来源job_id/artifact_id，确认只承接原pending，不重放。查guide(remuneration/execution)，仍不代其他角色审批或输入验证码。",
+      "description": "财务检查、登录和本案薪酬办理。fresh-session退出并自动重新登录，取得空“当前单据”会话（建薪酬新单前用）。full_control按授权定位财务页；new-interface可separate_window，restore-context恢复本案上下文。薪酬经SHA原件、人员查询、添加和独立清单回读后建单；添加及建单须来源job_id/artifact_id，确认只承接原pending，不重放。查guide(remuneration/execution)，仍不代其他角色审批或输入验证码。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2564,13 +2902,28 @@
             "anyOf": [
               {
                 "enum": [
+                  "sessions",
+                  "portal",
                   "check",
                   "check-page",
                   "check-backend",
                   "diagnose",
+                  "inspect-legacy",
+                  "open-legacy",
+                  "check-legacy",
+                  "inspect-legacy-overseas",
+                  "legacy-order-lookup",
+                  "legacy-funding-lookup",
+                  "legacy-overseas-prepare",
+                  "legacy-overseas-create",
+                  "legacy-overseas-recover",
+                  "legacy-overseas-payees",
+                  "legacy-overseas-settlement-prepare",
                   "ensure",
+                  "fresh-session",
                   "new-interface",
                   "recover-interface",
+                  "resume-login",
                   "wake-interface",
                   "restore-context",
                   "applicant-verification-open",
@@ -2719,6 +3072,18 @@
             ],
             "default": null,
             "title": "Authority"
+          },
+          "entry": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Entry"
           },
           "session_only": {
             "anyOf": [
@@ -3191,6 +3556,18 @@
             ],
             "default": null,
             "title": "Claims Path"
+          },
+          "group_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Group Key"
           }
         },
         "required": [
@@ -3218,7 +3595,7 @@
     },
     {
       "name": "reimbursement_invoice_retry",
-      "description": "异常票据固定HTTP：inspect完整读取本人53/113及动作定义；preview按同案原件SHA/票号/原生ID冻结范围。cleanup仅登记清理意图，不删除；新发inspect后confirm才一次删除明确异常记录。正常/已绑定/无错误记录受保护。readback引用原confirm或其原marker恢复及两个新完整查询，ack-write核目标消失和非目标ID保留后清pending；明确服务端拒绝须完整回读未变化才可not_applied。recover只读原marker，不重发。refresh为HTTP查询，system_write=false；单票重识别先核原生检查和源文件确认，再调用固定OCR接口一次，独立回读正常认证或needs_correction；处理中不解pending，不退回旧控件。不释放他人预约，不自动重传。",
+      "description": "异常票据固定HTTP：inspect完整读取本人53/113及动作定义；preview按同案原件SHA/票号/原生ID冻结范围。cleanup仅登记清理意图，不删除；新发inspect后confirm才一次删除明确异常记录。正常/已绑定/无错误记录受保护。readback引用原confirm或其原marker恢复及两个新完整查询，ack-write核目标消失和非目标ID保留后清pending；明确服务端拒绝须完整回读未变化才可not_applied。recover只读原marker，不重发。refresh为HTTP查询，system_write=false；单票重识别先核原生检查和源文件确认，再调用固定OCR接口一次，独立回读正常认证或needs_correction；处理中不解pending，不退回旧控件。不释放他人预约，不自动重传。 release仅按本案登记授权冻结正常已认证的53目标；confirm一次派发，双库存回读逐行核对并独立登记。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -3233,6 +3610,7 @@
               "refresh",
               "reidentify",
               "cleanup",
+              "release",
               "confirm",
               "readback",
               "recover"
@@ -3317,7 +3695,8 @@
                 "enum": [
                   "refresh",
                   "reidentify",
-                  "cleanup"
+                  "cleanup",
+                  "release"
                 ],
                 "type": "string"
               },
@@ -3795,7 +4174,7 @@
     },
     {
       "name": "reimbursement_stage",
-      "description": "草稿单阶段计划/执行；basic/funding/expenses/payments/notes/pre-review走固定HTTP，各阶段范围见business指南。execute=true需当前tab_id和本案账号参数；单次保存后business bill-read独立回读，再record_result，不重放未知写入。真实变更保存尚待验收。",
+      "description": "草稿单阶段计划/执行；basic/funding/expenses/payments/notes/pre-review走固定HTTP，各阶段范围见business指南。options核对有来源的有效选项，只写差异并独立回读。execute=true需当前tab_id和本案账号参数；其他阶段单次保存后business bill-read独立回读，再record_result，不重放未知写入。warning_job_id仅接同案原经费预算提示，须已有逐项用户确认；确认响应不代表经费已保存。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -3812,6 +4191,7 @@
               "payments",
               "notes",
               "pre-review",
+              "options",
               "no-contract",
               "audit",
               "review"
@@ -3844,6 +4224,18 @@
             "default": false,
             "title": "Noop Only",
             "type": "boolean"
+          },
+          "warning_job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Warning Job Id"
           }
         },
         "required": [
@@ -3877,6 +4269,10 @@
           },
           "action": {
             "enum": [
+              "attachments-save",
+              "attachments-readback",
+              "attachments-recover",
+              "attachments-resume",
               "open-pool",
               "open-upload",
               "upload",
@@ -3956,6 +4352,33 @@
             ],
             "default": null,
             "title": "Job Id"
+          },
+          "repair_baseline_job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Repair Baseline Job Id"
+          },
+          "reuse_source": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reuse Source"
           }
         },
         "required": [
@@ -5367,6 +5790,9 @@
     "reimbursement_batch_plan": {
       "method": "batch_plan"
     },
+    "reimbursement_bill_batch": {
+      "method": "bill_batch"
+    },
     "reimbursement_bridge": {
       "method": "bridge"
     },
@@ -5393,6 +5819,9 @@
     },
     "reimbursement_cases": {
       "method": "cases"
+    },
+    "reimbursement_categories": {
+      "method": "categories"
     },
     "reimbursement_check": {
       "method": "check"
@@ -5489,6 +5918,9 @@
     },
     "reimbursement_search_spreadsheets": {
       "method": "search_spreadsheets"
+    },
+    "reimbursement_services": {
+      "method": "services"
     },
     "reimbursement_set_explanation": {
       "method": "set_explanation"

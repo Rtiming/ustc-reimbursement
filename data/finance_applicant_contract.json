@@ -82,5 +82,14 @@
   "pdf_compensation_sha256": "31886b1c32a812d259643de7fb24d419c7210dde06e3c1e2a3df68b9f0f19ec5",
   "button_engine_sha256": "0ae94460df6ec38fe02af75bd6724123def589f49902e3a7a15b1ad499234cb6",
   "after_lc_agree_sha256": "7df2cc229b8aff8332ef671602bac8dd31b1e2b0e42099c78a5af2cfeeac33c0",
-  "after_lc_agree_bxpdf_sha256": "01a864f8893ded15495a8f3c07d51579cdc01978a32b823fd84418abd7d7602a"
+  "after_lc_agree_bxpdf_sha256": "01a864f8893ded15495a8f3c07d51579cdc01978a32b823fd84418abd7d7602a",
+  "normalizers": {},
+  "history": [
+    {
+      "kind": "migration",
+      "date": "2026-11-29",
+      "baseline": "802aad0",
+      "conclusion": "沿用已固定的SHA及指纹口径，新增规范化声明和换版历史"
+    }
+  ]
 }

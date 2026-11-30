@@ -37,9 +37,10 @@ def command(service,request,folder):
     validate_plan(plan,cid)
     adapter=folder/'domestic-allowance-adapter.js';adapter.write_text(source('travel')+'\n'+(ROOT/'tools/finance_domestic_allowance_api.js').read_text());adapter.chmod(0o600)
     domains=read(ROOT/'data/finance_business_contracts.json')['domains']
-    c={'schema':SCHEMA,'bundle':str(paths['form'].parent/'operator.json'),'case_id':cid,'expected_userid':form.get('expected_userid')or os.environ.get('REIMBURSEMENT_EXPECTED_USERID'),'serial':form['serial'],'expected_amount':form['amount'],'tab_id':p['tab_id'],
+    c={'schema':SCHEMA,'bound_procedures':True,'bundle':str(paths['form'].parent/'operator.json'),'case_id':cid,'expected_userid':request.get('account_userid')or form.get('expected_userid')or os.environ.get('REIMBURSEMENT_EXPECTED_USERID'),'serial':form['serial'],'expected_amount':form['amount'],'tab_id':p['tab_id'],
        'source_ref':binding,'source_plan':plan,'form':ref(paths['form']),'manifest':ref(paths['invoices']),'expected_guids':sorted(x['guid']for x in manifest['selected_invoices']),
        'travel_contracts':domains['travel'],'used_contracts':domains['used_invoices'],'definition_hashes':read(ROOT/'data/finance_supplement_contract.json')['definitions'],'adapter':ref(adapter),'action':action,'kind':'trip'if action.startswith('domestic-travel-add-')else'edit'}
+    if action=='domestic-allowance-inspect':c['include_itineraries']=True
     if action.endswith('-save'):
         origin=service.job_folder(cid,p.get('job_id'));prior=read(origin/'request.json');before=read(origin/'domestic-allowance-input.json')
         if prior.get('operation')!='invoice'or prior['parameters'].get('action')!=action.removesuffix('-save')+'-prepare'or service.result(cid,origin.name)['status']!='completed'or any(before[k]!=c[k]for k in ['case_id','serial','expected_amount','expected_userid','tab_id','form','manifest','source_ref','expected_guids','kind']):raise ValueError('须同案原准备，当前来源和单据不得漂移')

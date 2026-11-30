@@ -20,7 +20,7 @@ async function reimbursementBasicBuild(c) {
     return value;
   }
   const projected = Object.fromEntries(['wins','funcs','funcMap','actMap'].map(k => [k, definition[k]]));
-  const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(canonical(projected)))))].map(n => n.toString(16).padStart(2,'0')).join('');
+  const hash = await ReimbursementPageContract.sha256(JSON.stringify(canonical(projected)));
   if (hash !== c.basic_contract.definition_sha256) throw Error('BASIC_API_DEFINITION_CHANGED');
   const form = definition.funcs.find(f => String(f.funcno) === '60');
   const win = definition.wins.find(w => String(w.winno) === '43');
@@ -42,8 +42,9 @@ async function reimbursementBasicBuild(c) {
   // name. Passing a plain name makes the native procedure overwrite the id.
   for (const field of ['real_sname','lc_approver_name','lc_accepter_name']) set('61-' + field, '');
   const cmd = protocol.command('', win.beforeLoadProcs, context, form.typeMap);
-  const prepared = await http.post('commonUpdate_responseButtonEvent.action', {
-    cmd, projid: 'WF_YBX', userContext: JSON.stringify(context), async: false}, 'text');
+  if(win.beforeLoadProcs.length!==1||!win.beforeLoadProcs[0].startsWith('`$98b9301bd8d83454571421bc4a88cc6c:'))throw Error('BASIC_API_INITIALIZATION_CHANGED');
+  const prepared = await http.post('common_callProc.action', {
+    procName:win.beforeLoadProcs[0].split(':')[0].slice(1),projid:'WF_YBX',userData:JSON.stringify(context)},'text');
   const keys = [...prepared.matchAll(/(?:local\(|;)([^():;]+):/g)].map(m => m[1]);
   const permittedContext = k => /^60-[A-Za-z0-9_.]+$/.test(k) || k === '61-CJ_IS_KYBSZYF';
   if (keys.some(k => !permittedContext(k))) throw Error('BASIC_API_PREPARE_CONTEXT_KEYS:' + keys.filter(k => !permittedContext(k)).join(','));
@@ -86,6 +87,10 @@ async function reimbursementBasicBuild(c) {
   else for(const field of ['t.lc_accepter','t.lc_accepter_name'])set('60-'+field,original[field]);
   set('61-lc_accepter_name', '');
   for (const [id, value] of Object.entries(basic.fields)) set('60-' + id.replace('t-', 't.'), value);
+  if(c.protected_file_count_repair){
+    if(!/^\d{1,4}$/.test(c.protected_file_count_repair.original_count)||!form.formFields.some(f=>f.fieldname==='t.file_num'))throw Error('BASIC_API_FILE_COUNT_REPAIR');
+    set('60-t.file_num',c.protected_file_count_repair.original_count);
+  }
   if(c.protected_identity_repair){
     const repair=c.protected_identity_repair;
     if(repair.original_id!==c.expected_userid||original['t.real_sno']!==repair.observed_id||
@@ -101,7 +106,8 @@ async function reimbursementBasicBuild(c) {
   for (const field of form.formFields) {
     if (!visible.has(field.fieldname)) continue;
     const value = get('60-' + field.fieldname);
-    if (!field.nullable && !value.trim()) throw Error('BASIC_API_REQUIRED:' + field.id);
+    // 补充说明/备注（t.cl_abst）定义标记非空，但学校实际不强制：已有空备注单据实际审批并付款（用户2026-11-30确认）。
+    if (!field.nullable && !value.trim() && field.fieldname !== 't.cl_abst') throw Error('BASIC_API_REQUIRED:' + field.id);
     if (field.maxlen && value.length > Number(field.maxlen) || field.minlen && value.length < Number(field.minlen))
       throw Error('BASIC_API_LENGTH:' + field.id);
     if (value && field.format === 'cellphone' && !/^1[3-9]\d{9}$/.test(value)) throw Error('BASIC_API_PHONE');
@@ -113,6 +119,7 @@ async function reimbursementBasicBuild(c) {
     .filter(([key,value]) => value !== original[key]));
   const writable = new Set([...Object.keys(basic.fields).map(k => k.replace('t-', 't.')), 't.lc_accepter','t.lc_accepter_name']);
   if(c.protected_identity_repair)writable.add('t.real_sno');
+  if(c.protected_file_count_repair)writable.add('t.file_num');
   if (Object.keys(changes).some(k => !writable.has(k))) throw Error('BASIC_API_UNDECLARED_CHANGE');
   const report = {ok: true, complete: true, action: 'basic-prepare', case_id: c.case_id, serial: c.serial,
     expected_userid: c.expected_userid, business_transport: 'native_http', system_write: false,
@@ -122,7 +129,7 @@ async function reimbursementBasicBuild(c) {
     save_command_prepared: Boolean(saveCommand),
     requests: [...read.requests, ...requests], observed_at: new Date().toISOString(),
     elapsed_ms: Math.round(performance.now() - started)};
-  return {report, command: saveCommand, context, http, requests};
+  return {report, command: saveCommand, context, http, requests,save};
 }
 
 async function reimbursementBasicPrepare(c) {
@@ -142,10 +149,11 @@ async function reimbursementBasicSave(c) {
     }
     if (!Object.keys(prepared.changes).length) return {...prepared, action:'basic-save',
       state:'already_matches_readback_required', requires_readback:true, save_dispatched:false};
+    if(built.save.check_func!==''||built.save.procs?.length!==1||!built.save.procs[0].startsWith('`$de0672e3725903846b8a64f102f563d9:'))throw Error('BASIC_API_SAVE_PROCEDURE_CHANGED');
     built.http.guard();
     dispatched = true;
-    const raw = await built.http.post('commonUpdate_responseButtonEvent.action', {
-      cmd:built.command, projid:'WF_YBX', userContext:JSON.stringify(built.context), async:false}, 'text');
+    const raw = await built.http.post('common_callProc.action', {
+      procName:built.save.procs[0].split(':')[0].slice(1),projid:'WF_YBX',userData:JSON.stringify(built.context)},'text');
     native_response=raw;
     const response = ReimbursementNativeProtocol.response(raw, []);
     if (!response.accepted) throw Error('BASIC_API_SAVE_' + response.status.toUpperCase());

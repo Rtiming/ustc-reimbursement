@@ -7,7 +7,7 @@ import queue
 import threading
 
 STATES={'login_submitted','challenge_required','login_error','wrong_login_page','wrong_login_service',
-        'identity_mismatch','login_controls_not_ready','credential_required','native_error'}
+        'identity_mismatch','login_controls_not_ready','credential_required','owner_interaction_required','native_error'}
 
 
 def validate(packet):

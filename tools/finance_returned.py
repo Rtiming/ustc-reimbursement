@@ -69,7 +69,9 @@ def verify_prepare(c,envelope):
 
 def original(c,path,recover):
     r=read(path);expected=script(c,'reimbursementReturnedOpen',{'prepared':checked(c['prepare_ref'])['result'],'pending_registered':True})
-    if r.get('tab_id')!=c['tab_id'] or ref(r['script'])['sha256']!=r.get('source_sha256') or Path(r['script']).read_text()!=expected:raise ValueError('原修改源码或标签变化')
+    from finance_frozen_recovery import original_script
+    if r.get('tab_id')!=c['tab_id']:raise ValueError('原修改源码或标签变化')
+    original_script(r,expected,error='原修改源码或标签变化')
     if r.get('phase')=='script_completed':return r['result'],r['executed_at_utc']
     if not recover:raise ValueError('原修改结果未知，只恢复原marker')
     from finance_backend import assert_original_transport
@@ -100,7 +102,7 @@ def run(path,output,recover=False):
     from assistant_api import atomic_json
     c=read(path);output=Path(output);_,paths=bundle(c['bundle'])
     for name in ['authority','form','case','invoices']:checked(c[name])
-    if c['returned_contract']!=read(ROOT/'data/finance_returned_contract.json'):raise ValueError('退回修改合同变化')
+    if not recover and c['returned_contract']!=read(ROOT/'data/finance_returned_contract.json'):raise ValueError('退回修改合同变化')
     if c['action']=='returned-prepare':verify_prepare(c,browser(c,'reimbursementReturnedPrepare',output));return 0
     prepared=verify_prepare(c,checked(c['prepare_ref']));runtime=path.parent/'returned-save.json';lock=paths['state'].parent/'pending_write.json'
     if recover:

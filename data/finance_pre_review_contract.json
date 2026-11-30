@@ -3,5 +3,14 @@
   "winno": "1099",
   "funcno": "1297",
   "definition_sha256": "e6af88c8f297827a259a1523d81160648006473709646da6f046a6a8f3b4b506",
-  "save_button": "19498B076BE5478DA87D69032B8B93A7"
+  "save_button": "19498B076BE5478DA87D69032B8B93A7",
+  "normalizers": {},
+  "history": [
+    {
+      "kind": "migration",
+      "date": "2026-11-29",
+      "baseline": "802aad0",
+      "conclusion": "沿用已固定的SHA及指纹口径，新增规范化声明和换版历史"
+    }
+  ]
 }

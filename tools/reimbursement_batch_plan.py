@@ -738,4 +738,5 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    from workflow_report import reported_main
+    raise SystemExit(reported_main('batch_plan', 'plan', main, root=Path(__file__).resolve().parents[1], execute=False))

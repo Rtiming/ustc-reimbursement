@@ -93,11 +93,15 @@ def _pairs(pairs):
     return value
 
 
+def _reject_constant(value):
+    raise ValueError('非法JSON数值：' + value)
+
+
 def read_json(path):
     return json.loads(
         Path(path).read_text(encoding='utf-8-sig'),
         object_pairs_hook=_pairs,
-        parse_constant=lambda x: (_ for _ in ()).throw(ValueError('非法JSON数值：' + x)),
+        parse_constant=_reject_constant,
     )
 
 
@@ -321,6 +325,16 @@ def preview_change(profile, request):
     if not all(text(request.get(k)) for k in ('actor', 'at', 'reason')):
         raise ValueError('变更须有actor、at、reason')
     result = copy.deepcopy(profile)
+    if 'profile_status' in request:
+        status = request['profile_status']
+        if status not in ('collecting', 'active'):
+            raise ValueError('profile_status须为collecting或active')
+        result['status'] = status
+    if 'pending_questions' in request:
+        pending = request['pending_questions']
+        if not isinstance(pending, list) or not all(text(question) for question in pending):
+            raise ValueError('pending_questions须为非空文本组成的数组，待核全清时可为空数组')
+        result['pending_questions'] = list(pending)
     new_sources = request.get('sources', [])
     if not isinstance(new_sources, list):
         raise ValueError('sources须为数组')
@@ -735,22 +749,74 @@ def _library_entry(service, library_root, profile_id=None):
     if entry is None:
         raise GuidanceError('profile_not_found', '专项未登记；先standards_read列出，不猜路径')
     path = safe_path(root, entry.get('path'))
-    if path.suffix != '.json' or path.stat().st_size > 1024 * 1024:
-        raise GuidanceError('profile_format', '专项须为不超过1MiB的JSON登记')
-    raw = path.read_bytes()
-    profile = json.loads(raw.decode('utf-8'), object_pairs_hook=_pairs)
-    profile_sha256 = hashlib.sha256(raw).hexdigest()
+    profile, profile_sha256 = _read_profile(path, profile_id)
+    return root, entry, path, profile, profile_sha256
+
+
+def _read_profile(path, expected_id=None):
+    limit = 1024 * 1024
+    if path.suffix != '.json' or not path.is_file():
+        raise GuidanceError('profile_format', '专项须为不超过1MiB的JSON文件')
+    with path.open('rb') as handle:
+        raw = handle.read(limit + 1)
+    if len(raw) > limit:
+        raise GuidanceError('profile_format', '专项须为不超过1MiB的JSON文件')
+    profile = json.loads(raw.decode('utf-8'), object_pairs_hook=_pairs, parse_constant=_reject_constant)
     validation = validate_profile(profile)
-    if validation['status'] != 'ready' or profile.get('profile_id') != profile_id:
+    if validation['status'] != 'ready':
         raise GuidanceError(
             'invalid_profile',
             '专项登记或规则校验未通过：'
             + json.dumps(validation.get('issues', []), ensure_ascii=False),
         )
-    return root, entry, path, profile, profile_sha256
+    if not re.fullmatch(r'[a-z][a-z0-9_-]{1,63}', profile['profile_id']):
+        raise GuidanceError('invalid_profile', '专项编号须为2至64位小写标识')
+    if expected_id is not None and profile['profile_id'] != expected_id:
+        raise GuidanceError('invalid_profile', '专项文件的profile_id与目录登记不一致')
+    return profile, sha(raw)
 
 
-def standards_read(service, library_root, profile_id=None):
+def _standalone_profile(service, profile_file, library_root, profile_id):
+    if library_root is not None or profile_id is not None:
+        raise GuidanceError('ambiguous_profile_source', '规范文件与规范库专项二选一')
+    if not text(profile_file) or not Path(profile_file).is_absolute():
+        raise GuidanceError('invalid_profile_file', '规范文件使用本机绝对路径')
+    requested = Path(profile_file)
+    if '..' in requested.parts:
+        raise GuidanceError('invalid_profile_file', '规范文件路径不能包含上级目录跳转')
+    base = next((p for p in service.material_roots if requested.is_relative_to(p)), None)
+    if base is None:
+        # 允许资料根本身通过设备上的别名访问，根目录之下仍拒绝链接。
+        base = next(
+            (p for p in reversed(requested.parents) if p.resolve() in service.material_roots),
+            None,
+        )
+    if base is None:
+        raise GuidanceError('material_root', '规范文件须在启动时明确授权的material-root内')
+    path = safe_path(base, requested.relative_to(base).as_posix())
+    profile, digest = _read_profile(path)
+    if 'rules' not in profile or 'sources' not in profile:
+        raise GuidanceError('invalid_profile', '独立规范须显式提供rules和sources数组')
+    if profile.get('extends'):
+        raise GuidanceError('standalone_requires_parents', '此规范引用父模式，请从登记了相关模式的规范库选择')
+    return path, profile, digest
+
+
+def standards_read(service, library_root=None, profile_id=None, *, profile_file=None):
+    if profile_file is not None:
+        path, profile, digest = _standalone_profile(service, profile_file, library_root, profile_id)
+        return {
+            'ok': True,
+            'profile': profile,
+            'sha256': digest,
+            'system_write': False,
+            'next_action': {
+                'tool': 'reimbursement_standards_select',
+                'arguments': {'profile_file': str(path)},
+                'needed_inputs': ['context', 'as_of'],
+                'reason': '按本案范围与业务日期筛选已确认规则',
+            },
+        }
     root, entry, path, profile, profile_sha256 = _library_entry(service, library_root, profile_id)
     if profile_id is None:
         return {
@@ -986,7 +1052,14 @@ def standards_add_profile(
         return {**result, 'executed': True, 'audit_path': str(audit)}
 
 
-def standards_select(service, library_root, profile_id, context, as_of):
+def standards_select(service, library_root=None, profile_id=None, context=None, as_of=None, *, profile_file=None):
+    if profile_file is not None:
+        path, profile, digest = _standalone_profile(service, profile_file, library_root, profile_id)
+        result = select_rules(profile, context, as_of)
+        result.update(profile_sha256=digest, profile_file=str(path))
+        return result
+    if profile_id is None:
+        raise GuidanceError('profile_required', '从规范库选择规则须指定profile_id')
     _, _, path, profile, profile_sha256 = _library_entry(service, library_root, profile_id)
     if profile.get('extends'):
         profiles, refs = {}, []

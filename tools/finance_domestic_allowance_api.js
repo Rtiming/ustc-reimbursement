@@ -4,16 +4,16 @@ async function reimbursementDomesticAllowanceInspect(c){
   const used=await reimbursementBusinessApi({...c,action:'bill-read',domain:'used_invoices',contracts:c.used_contracts});
   const bill=travel.bill;
   if(!travel.complete||!used.complete||bill['t.status']!=='-99'||bill['t.lc_finish']!=='F'||bill['t.bx_type']!=='2'||bill['t.wf_name']||bill['t.uni_key']||bill['t.node_id']||JSON.stringify(used.sections[0].rows.map(r=>r['t.tk_guid']).sort())!==JSON.stringify(c.expected_guids))throw Error('DOMESTIC_ALLOWANCE_OWN_DRAFT');
-  const requests=[],http=createReimbursementHttp(c.expected_userid,{prefix:'DOMESTIC_ALLOWANCE',requests,timeout:15000,allowed:['definition','binding','button','procedure']});
+  const requests=[],http=createReimbursementHttp(c.expected_userid,{prefix:'DOMESTIC_ALLOWANCE',requests,timeout:15000,allowed:['definition','binding','button','procedure','query']});
   const definitions={};
   for(const winno of ['128','353']){
     const value=await http.post('loadDefinition.action?type=W',{winno,projid:'WF_YBX'});
-    const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(ReimbursementNativeForm.canonical(Object.fromEntries(['wins','funcs','funcMap','actMap'].map(k=>[k,value[k]])))))))].map(n=>n.toString(16).padStart(2,'0')).join('');
+    const digest=await ReimbursementPageContract.sha256(JSON.stringify(ReimbursementNativeForm.canonical(Object.fromEntries(['wins','funcs','funcMap','actMap'].map(k=>[k,value[k]])))));
     if(digest!==c.definition_hashes[winno])throw Error('DOMESTIC_ALLOWANCE_DEFINITION_CHANGED');definitions[winno]=value;
   }
   const {data:context,set,get}=http.contextCopy();set('61-serialno',c.serial);set('61-xgbt_src','报销单列表');
   async function init(win){
-    const raw=await http.post('commonUpdate_responseButtonEvent.action',{cmd:ReimbursementNativeProtocol.command('',win.beforeLoadProcs,context,{}),projid:'WF_YBX',userContext:JSON.stringify(context),async:false},'text');
+    const raw=c.bound_procedures?await ReimbursementNativeProtocol.boundCall(http,'',win.beforeLoadProcs,context,{}):await http.post('commonUpdate_responseButtonEvent.action',{cmd:ReimbursementNativeProtocol.command('',win.beforeLoadProcs,context,{}),projid:'WF_YBX',userContext:JSON.stringify(context),async:false},'text');
     const keys=[...raw.matchAll(/(?:local\(|;)([^():;]+):/g)].map(m=>m[1]);
     if(keys.some(k=>!/^61-[A-Za-z0-9_.]+$/i.test(k)&&k!=='0-is_refund_field_name'))throw Error('DOMESTIC_ALLOWANCE_INIT_CONTEXT:'+raw);
     try{ReimbursementNativeProtocol.applyResponse(raw,context,keys);}catch(e){throw Error(e.message+':'+raw);}return raw;
@@ -35,10 +35,37 @@ async function reimbursementDomesticAllowanceInspect(c){
   for(const no of ['355','354'])initial.push({winno:no,raw:await init(trip_definition.wins.find(w=>String(w.winno)===no))});
   const templates=[];
   for(const no of ['492','493'])templates.push({funcno:no,...await bind(trip_definition.funcs.find(f=>f.funcno===no))});
+  const itineraries=c.include_itineraries===true?await reimbursementDomesticItineraryInspect(c,trip_definition,http,context,set,bind,init):[];
   return{ok:true,complete:true,action:'domestic-allowance-inspect',case_id:c.case_id,expected_userid:c.expected_userid,serial:c.serial,bill,used,allowances,initial,templates,definitions,
+    ...(c.include_itineraries===true?{itineraries,itineraries_read_complete:true}:{}),
     policy:Object.fromEntries(['61-bt_groupname','61-bt_groupname_xgbt','61-cl_subsidy_canupdate','61-xcrid','0-FORM_DEFINITION'].map(k=>[k,get(k)])),
     native_helpers:Object.fromEntries(['split_memberinfo_v1','init_xgbt','xclr_change_choose_492','xcxx_ggjt','add_citybyend_city'].map(k=>[k,String(window[k])])),
     requests:[...travel.requests,...used.requests,...requests],business_transport:'native_http',system_write:false,save_dispatched:false};
+}
+
+async function reimbursementDomesticItineraryInspect(c,trip_definition,http,context,set,bind,init){
+  const itineraries=[];
+    const grid=trip_definition.funcs.find(f=>String(f.funcno)==='490'),columns=['t.sname','t.sno','t.skey','t.tk_guid'];
+    if(grid?.tablenames!=='@{ybx_query_pc_package.wfp_query_xclr_members_v1:#61-serialno#;#0-userinfo.userid#}@ t'||grid.needcount!==false||JSON.stringify(grid.colModel.map(v=>v.name))!==JSON.stringify(columns))throw Error('DOMESTIC_ITINERARY_MEMBER_DEFINITION');
+    set('490-COND','');set('490-CONDOBJ',[]);set('490-CURRPAGE',1);
+    const reply=await http.post('commonQuery_doQuery.action?funcno=490&projid=WF_YBX',{_search:false,nd:Date.now(),page:1,rows:'10000',sidx:'',sord:'',userData:JSON.stringify(context),itemArr:'',sectionArr:''});
+    if(!Array.isArray(reply?.rows)||reply.rows.length>100||![0,1].includes(Number(reply.page))||![0,1].includes(Number(reply.total)))throw Error('DOMESTIC_ITINERARY_MEMBERS_INCOMPLETE');
+    const members=reply.rows.map(row=>{
+      if(!Array.isArray(row.cell)||row.cell.length!==columns.length)throw Error('DOMESTIC_ITINERARY_MEMBER_COLUMNS');
+      return Object.fromEntries(columns.map((key,i)=>[key,ReimbursementHttpValues.decode(row.cell[i])]));
+    });
+    if(!members.length||new Set(members.map(r=>r['t.skey'])).size!==members.length||members.some(r=>typeof r['t.skey']!=='string'||!r['t.skey']||/\$\$|::/.test(r['t.skey'])))throw Error('DOMESTIC_ITINERARY_MEMBER_IDENTITY');
+    if(c.source_plan.people.some(p=>members.filter(m=>m['t.sno']===p.id&&m['t.sname']===p.name).length!==1))throw Error('DOMESTIC_ITINERARY_SOURCE_PEOPLE');
+    const form=trip_definition.funcs.find(f=>String(f.funcno)==='492');
+    if(form?.bindSql!=='$711313053a9fc0e735f024e4499ac877|#61-serialno#,#490-MultiRows#,#0-userinfo.userid#,#61-xcrid#'||form.multiRec!==true)throw Error('DOMESTIC_ITINERARY_BINDING_CHANGED');
+    for(const member of members){
+      set('490-MultiRows',member['t.skey']);set('490-MultiCount','1');set('61-xcrid','');
+      await init(trip_definition.wins.find(w=>String(w.winno)==='354'));
+      const value=await bind(form),rows=reimbursementExpandFormRows(form,value.rows);
+      if(rows.some(row=>(String(row.TK_GUID||'').match(/[a-f0-9]{32}/gi)||[]).some(g=>!c.expected_guids.includes(g.toUpperCase()))))throw Error('DOMESTIC_ITINERARY_INVOICE_SCOPE');
+      itineraries.push({person_id:member['t.sno'],name:member['t.sname'],source_key:member['t.skey'],rows,complete:true});
+    }
+  return itineraries;
 }
 
 async function reimbursementDomesticTripBuild(c){
@@ -51,7 +78,7 @@ async function reimbursementDomesticTripBuild(c){
   const pf=native.value.funcs.find(f=>f.funcno==='493');
   const {data:context,set,get}=http.contextCopy();set('61-serialno',c.serial);set('61-xcrid','');set('490-MultiRows','');set('490-MultiCount','0');set('0-rid','');set('1545-userid','');
   for(const no of ['355','354']){
-    const win=native.value.wins.find(w=>String(w.winno)===no),raw=await http.post('commonUpdate_responseButtonEvent.action',{cmd:ReimbursementNativeProtocol.command('',win.beforeLoadProcs,context,{}),projid:'WF_YBX',userContext:JSON.stringify(context),async:false},'text');
+    const win=native.value.wins.find(w=>String(w.winno)===no),raw=c.bound_procedures?await ReimbursementNativeProtocol.boundCall(http,'',win.beforeLoadProcs,context,{}):await http.post('commonUpdate_responseButtonEvent.action',{cmd:ReimbursementNativeProtocol.command('',win.beforeLoadProcs,context,{}),projid:'WF_YBX',userContext:JSON.stringify(context),async:false},'text');
     const keys=[...raw.matchAll(/(?:local\(|;)([^():;]+):/g)].map(m=>m[1]);
     if(keys.some(k=>!/^61-[A-Za-z0-9_.]+$/i.test(k)&&k!=='0-is_refund_field_name'))throw Error('DOMESTIC_TRIP_INIT_CONTEXT');ReimbursementNativeProtocol.applyResponse(raw,context,keys);
   }
@@ -91,7 +118,7 @@ async function reimbursementDomesticTripSave(c){
   const r={ok:false,case_id:c.case_id,serial:c.serial,expected_userid:c.expected_userid,token:c.token,save_dispatched:true,system_write:true,business_transport:'native_http'};
   try{
     const types={...built.native.form.typeMap,...built.native.value.funcs.find(f=>f.funcno==='493').typeMap};
-    r.native_response=await built.http.post('commonUpdate_responseButtonEvent.action',{cmd:ReimbursementNativeProtocol.command(built.native.save.check_func,built.native.save.procs,built.context,types),projid:'WF_YBX',userContext:JSON.stringify(built.context),async:false},'text');
+    r.native_response=c.bound_procedures?await ReimbursementNativeProtocol.boundCall(built.http,built.native.save.check_func,built.native.save.procs,built.context,types):await built.http.post('commonUpdate_responseButtonEvent.action',{cmd:ReimbursementNativeProtocol.command(built.native.save.check_func,built.native.save.procs,built.context,types),projid:'WF_YBX',userContext:JSON.stringify(built.context),async:false},'text');
     r.ok=/^(pass|success)(?=[:;]|local\(|$)/.test(r.native_response);r.state=r.ok?'saved_pending_readback':'save_response_unconfirmed';
   }catch(e){r.error=e.message;r.state='save_result_unknown';}
   return r;
@@ -126,11 +153,11 @@ async function reimbursementDomesticAllowanceEditBuild(c){
   if(!travel.complete||!used.complete||bill['t.status']!=='-99'||bill['t.lc_finish']!=='F'||bill['t.bx_type']!=='2'||!bill['t.REQ_INFO']?.startsWith(c.expected_userid+'-')||bill['t.wf_name']||bill['t.uni_key']||bill['t.node_id']||JSON.stringify(used.sections[0].rows.map(r=>r['t.tk_guid']).sort())!==JSON.stringify(c.expected_guids))throw Error('DOMESTIC_ALLOWANCE_EDIT_OWN_DRAFT');
   if(!Number.isSafeInteger(c.row_index)||c.row_index<0||c.row_index>=rows.length)throw Error('DOMESTIC_ALLOWANCE_ROW_INDEX');
   const row=rows[c.row_index],entries=reimbursementDomesticAllowanceAssignments(rows,c.source_plan.entries)[c.row_index];
-  const requests=[],http=createReimbursementHttp(c.expected_userid,{prefix:'DOMESTIC_ALLOWANCE_EDIT',requests,timeout:15000,allowed:['definition','binding','button']});
+  const requests=[],http=createReimbursementHttp(c.expected_userid,{prefix:'DOMESTIC_ALLOWANCE_EDIT',requests,timeout:15000,allowed:['definition','binding','button','procedure']});
   const native=await ReimbursementNativeForm.definition(http,{winno:'128',funcno:'192',save_caption:'保存',definition_sha256:c.definition_hashes['128']});
   const {data:context,set,get}=http.contextCopy();
   set('61-serialno',c.serial);set('61-xgbt_src','报销单列表');set('61-sno',row['t.sno']);set('61-cityname',row['t.city']);set('61-startdate',row['t.startdate']);set('61-STAYDAYS_HS',row['t.STAYDAYS_HS']);set('61-STAYDAYS_JT',row['t.STAYDAYS_JT']);
-  const init_raw=await http.post('commonUpdate_responseButtonEvent.action',{cmd:ReimbursementNativeProtocol.command('',native.win.beforeLoadProcs,context,{}),projid:'WF_YBX',userContext:JSON.stringify(context),async:false},'text');
+  const init_raw=c.bound_procedures?await ReimbursementNativeProtocol.boundCall(http,'',native.win.beforeLoadProcs,context,{}):await http.post('commonUpdate_responseButtonEvent.action',{cmd:ReimbursementNativeProtocol.command('',native.win.beforeLoadProcs,context,{}),projid:'WF_YBX',userContext:JSON.stringify(context),async:false},'text');
   const keys=[...init_raw.matchAll(/(?:local\(|;)([^():;]+):/g)].map(m=>m[1]);if(keys.some(k=>!/^61-[A-Za-z0-9_.]+$/i.test(k)))throw Error('DOMESTIC_ALLOWANCE_EDIT_INIT_KEYS');ReimbursementNativeProtocol.applyResponse(init_raw,context,keys);
   if(get('61-cl_subsidy_canupdate')!=='Y'||get('61-bt_hs_change')!=='T'||get('61-bt_jt_change')!=='T'||get('61-bt_groupname_xgbt')!=='99')throw Error('DOMESTIC_ALLOWANCE_EDIT_NOT_PERMITTED');
   const fieldDefs=JSON.parse(get('0-FORM_DEFINITION').replaceAll('：',':')).YBX_GNCL_USER_BTDTL;
@@ -161,7 +188,7 @@ async function reimbursementDomesticAllowanceEditSave(c){
   if(window[registry][c.token])throw Error('DOMESTIC_ALLOWANCE_EDIT_ORIGINAL_ONLY');window[registry][c.token]={serial:c.serial,row_index:c.row_index,dispatched:true};
   const r={ok:false,case_id:c.case_id,serial:c.serial,expected_userid:c.expected_userid,token:c.token,save_dispatched:true,system_write:true,business_transport:'native_http'};
   try{
-    r.native_response=await built.http.post('commonUpdate_responseButtonEvent.action',{cmd:ReimbursementNativeProtocol.command(built.native.save.check_func,built.native.save.procs,built.context,built.native.form.typeMap),projid:'WF_YBX',userContext:JSON.stringify(built.context),async:false},'text');
+    r.native_response=c.bound_procedures?await ReimbursementNativeProtocol.boundCall(built.http,built.native.save.check_func,built.native.save.procs,built.context,built.native.form.typeMap):await built.http.post('commonUpdate_responseButtonEvent.action',{cmd:ReimbursementNativeProtocol.command(built.native.save.check_func,built.native.save.procs,built.context,built.native.form.typeMap),projid:'WF_YBX',userContext:JSON.stringify(built.context),async:false},'text');
     r.ok=/^(pass|success)(?=[:;]|local\(|$)/.test(r.native_response);r.state=r.ok?'saved_pending_readback':'save_response_unconfirmed';
   }catch(e){r.error=e.message;r.state='save_result_unknown';}
   return r;

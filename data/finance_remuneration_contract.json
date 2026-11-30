@@ -121,5 +121,14 @@
       "t.serial_no",
       "t.personid_jm"
     ]
-  }
+  },
+  "normalizers": {},
+  "history": [
+    {
+      "kind": "migration",
+      "date": "2026-11-29",
+      "baseline": "802aad0",
+      "conclusion": "沿用已固定的SHA及指纹口径，新增规范化声明和换版历史"
+    }
+  ]
 }

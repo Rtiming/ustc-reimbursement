@@ -3,7 +3,23 @@
   "definition_sha256": "a2f8ad0a0eec7192ad1e1f4f1548f4dd8c59f8bb1cd218af6a2f02b92f735c34",
   "winno": "41",
   "shell_sha256": "bf0601d57a80bd2a318e1eb4fca81aba7309e506628a210261ae900ca69f92d5",
-  "inner_sha256": "73adfc03470b5b0fcd3ce1f69d46798b14f523398a43ae8eeb5691715780f322",
+  "inner_sha256": "0903b3409b2ff0fd0adb33c1411169697a276c7b33a6295c58e5281ec531edfa",
+  "inner_normalization": "sys_abc_account_v1",
+  "history": [
+    {
+      "kind": "migration",
+      "date": "2026-11-29",
+      "baseline": "802aad0",
+      "conclusion": "沿用已固定的SHA及指纹口径，新增规范化声明和换版历史"
+    },
+    {
+      "date": "2026-11-29",
+      "inner_sha256": "73adfc03470b5b0fcd3ce1f69d46798b14f523398a43ae8eeb5691715780f322",
+      "observed_raw_inner_sha256": "aa8df5f7e86ab5c35fa107d2e82214235cbef388b7d15b5540b2356b24022f67",
+      "normalized_inner_sha256": "0903b3409b2ff0fd0adb33c1411169697a276c7b33a6295c58e5281ec531edfa",
+      "comparison": "写法变化（账号相关）。内页唯一差异为sys_abc登录账号，外页、处理函数和业务逻辑一致。"
+    }
+  ],
   "buttons": {
     "委托财务处打印": {
       "btnguid": "9CF507F2EDCF4A1DB6684FFB38199AE4",
@@ -147,5 +163,10 @@
       }
     }
   },
-  "native_source": "School W41 and bx_frame_print.jsp/bx_dtl.jsp; data-only HTTP choices; checked 2026-10-29"
+  "native_source": "School W41 and bx_frame_print.jsp/bx_dtl.jsp; data-only HTTP choices; checked 2026-10-29",
+  "normalizers": {
+    "inner_sha256": [
+      "sys_abc_account_v1"
+    ]
+  }
 }

@@ -137,5 +137,14 @@
     "61-BX_JBXX_BX_TYPE"
   ],
   "write_route": "invoice/create-draft; original-marker-only invoice/resume-draft",
-  "native_source": "W33/F45/53/W39 buttons and school callbacks, checked 2026-10-29; normal daily only"
+  "native_source": "W33/F45/53/W39 buttons and school callbacks, checked 2026-10-29; normal daily only",
+  "normalizers": {},
+  "history": [
+    {
+      "kind": "migration",
+      "date": "2026-11-29",
+      "baseline": "802aad0",
+      "conclusion": "沿用已固定的SHA及指纹口径，新增规范化声明和换版历史"
+    }
+  ]
 }

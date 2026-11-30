@@ -2,7 +2,7 @@
 async function reimbursementClaimCancelPrepare(c){
   const requests=[],http=createReimbursementHttp(c.expected_userid,{prefix:'CLAIM_CANCEL_API',requests,timeout:15000,allowed:['definition','button']});
   const d=await http.post('loadDefinition.action?type=W',{winno:'70',projid:'WF_YBX'}),projection=Object.fromEntries(['wins','funcs','funcMap','actMap'].map(k=>[k,d[k]]));
-  const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(ReimbursementNativeForm.canonical(projection)))))].map(n=>n.toString(16).padStart(2,'0')).join('');
+  const digest=await ReimbursementPageContract.sha256(JSON.stringify(ReimbursementNativeForm.canonical(projection)));
   const buttons=d.wins.find(w=>String(w.winno)==='71')?.func_btns.filter(b=>b.btnguid===c.cancel_contract.button.btnguid)||[];
   if(digest!==c.cancel_contract.definition_sha256||buttons.length!==1||JSON.stringify(ReimbursementNativeForm.canonical(buttons[0]))!==JSON.stringify(ReimbursementNativeForm.canonical(c.cancel_contract.button)))throw Error('CLAIM_CANCEL_DEFINITION_CHANGED');
   const read=await reimbursementBusinessApi({...c,action:'bill-read',domain:'used_invoices',contracts:c.used_contracts}),bill=read.bill;
@@ -43,7 +43,7 @@ async function reimbursementClaimCancelReadback(c){
     const hits=pool.rows.filter(r=>r['t.tk_guid']===guid);
     if(hits.length!==1||hits[0]['t.serial_no']||hits[0]['t.tk_mod_flag']!=='NORMAL')throw Error('CLAIM_CANCEL_INVOICE_NOT_RELEASED');
     const original=c.prepared.rows.find(r=>r['t.tk_guid']===guid),row=hits[0],nonvat=(c.expected_nonvat_guids||[]).includes(guid);
-    if(nonvat?original['t.tk_code_abst']!=='批/其他发票'||row['t.tk_type']!=='MULTITK'||row['t.auth_rst_desc']!=='正常':row['t.tk_type']==='MULTITK'||row['t.auth_rst_desc']!=='正常(已认证)')throw Error('CLAIM_CANCEL_RELEASED_SOURCE_TYPE');
+    if(nonvat?!['批/其他发票','批/国外票据'].includes(original['t.tk_code_abst'])||row['t.tk_type']!=='MULTITK'||row['t.auth_rst_desc']!=='正常':row['t.tk_type']==='MULTITK'||row['t.auth_rst_desc']!=='正常(已认证)')throw Error('CLAIM_CANCEL_RELEASED_SOURCE_TYPE');
     if(ReimbursementHttpValues.moneyCents(original['t.tk_total_amt'])!==ReimbursementHttpValues.moneyCents(row['t.tk_total_amt'])||original['t.tk_code_abst']!==row['t.tk_code_abst'])throw Error('CLAIM_CANCEL_RELEASED_SOURCE_CHANGED');return row;
   });
   return{ok:true,complete:true,action:'claim-cancel-readback',case_id:c.case_id,serial:c.serial,expected_userid:c.expected_userid,claim_absent:true,released,

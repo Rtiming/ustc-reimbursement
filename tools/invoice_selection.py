@@ -206,15 +206,44 @@ def binding(row, manifest, audits, require_eligible=True):
                 code != value(row, 'invoice_code')):
                 raise ValueError('医疗财政票的本案授权、交款人或代码审核未通过：' + number)
         elif validation.get('title_matches_expected') is not True or validation.get('tax_id_matches_expected') is not True:
-            raise ValueError('购方名称/税号审核未通过，系统NORMAL不能替代：' + number)
+            exception = buyer_tax_exception(source, number, check)
+            if exception is None:
+                raise ValueError('购方名称/税号审核未通过，系统NORMAL不能替代：' + number)
         if money(check.get('total_amount')) != money(value(row, 'amount')):
             raise ValueError('原件审核金额与原生行不同：' + number)
     result = {'guid': guid, 'invoice_number': number, 'source_path': str(path.resolve()), 'source_sha256': source['sha256'],
               'native_row': deepcopy(row), 'buyer_fields_passed': validation.get('title_matches_expected') is True and validation.get('tax_id_matches_expected') is True}
+    if not result['buyer_fields_passed'] and not medical:
+        exception = buyer_tax_exception(source, number, check)
+        if exception is not None:
+            result['buyer_tax_exception'] = exception
     if medical:
         result.update(invoice_code=source.get('invoice_code'), medical_fiscal_fields_passed=require_eligible,
                       buyer_tax_requirement='not_applicable_to_personal_medical_fiscal_ticket')
     return result
+
+
+def buyer_tax_exception(source, number, check):
+    """本案用户授权的“购方名称正确、税号栏空白”例外；名称不符或税号填错仍拒绝。
+
+    例外须在本案候选来源中逐票声明，并绑定情况说明原件SHA；不从系统NORMAL推断。"""
+    declared = source.get('buyer_tax_exception')
+    validation = check.get('validation', {})
+    if (not isinstance(declared, dict) or declared.get('invoice_number') != number
+            or validation.get('title_matches_expected') is not True
+            or validation.get('tax_id_matches_expected') is not None
+            or validation.get('buyer_tax_id', {}).get('status') != 'missing'
+            or check.get('buyer_tax_id') not in (None, '')
+            or not all(isinstance(declared.get(k), str) and declared[k].strip() for k in ('reason', 'authorized_by', 'authorized_at'))):
+        return None
+    explanation = declared.get('explanation') or {}
+    path = Path(explanation.get('path', ''))
+    if not path.is_file() or sha(path) != explanation.get('sha256'):
+        raise ValueError('购方税号例外的情况说明原件缺失或SHA变化：' + number)
+    return {'kind': 'buyer_tax_id_missing_user_authorized', 'invoice_number': number,
+            'reason': declared['reason'], 'authorized_by': declared['authorized_by'],
+            'authorized_at': declared['authorized_at'],
+            'explanation': {'path': str(path.resolve()), 'sha256': explanation['sha256']}}
 
 
 def matches(row, selector, manifest=None):

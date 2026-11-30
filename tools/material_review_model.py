@@ -103,7 +103,7 @@ def load(workspace):
 def asset_path(data, asset, workspace=None):
     if asset.get('attachment'):
         require(workspace is not None, '补件需要工作台目录')
-        path = in_roots(Path(workspace)/attachment_relative_path(asset['path']), [Path(workspace)/'attachments'])
+        path = in_roots(Path(workspace)/portable_path(asset['path'], subtree='attachments'), [Path(workspace)/'attachments'])
     elif data.get('storage') == 'portable':
         require(workspace is not None, '接续包需要工作台目录')
         portable_path(asset['path'])
@@ -115,21 +115,14 @@ def asset_path(data, asset, workspace=None):
     return path
 
 
-def attachment_relative_path(value):
-    """兼容旧Windows事件的分隔符；保持历史字节，仍只允许补件子目录。"""
-    require(isinstance(value, str) and bool(value), '补件相对路径无效')
-    path = PurePosixPath(value.replace('\\', '/'))
-    require(not path.is_absolute() and ':' not in value and '..' not in path.parts
-            and len(path.parts) == 2 and path.parts[0] == 'attachments', '补件路径越界')
-    return path
-
-
-def portable_path(value):
-    """Portable snapshots only address originals below their own workspace."""
+def portable_path(value, *, subtree='originals'):
+    """Portable files stay in their workspace subtree, including legacy Windows events."""
     require(isinstance(value,str) and bool(value), '接续包材料路径无效')
+    if subtree == 'attachments' and value.startswith('attachments\\'):
+        value = value.replace('\\', '/')
     path = PurePosixPath(value)
     require(not path.is_absolute() and '\\' not in value and ':' not in value
-            and '..' not in path.parts and bool(path.parts) and path.parts[0] == 'originals', '接续包材料路径越界')
+            and '..' not in path.parts and len(path.parts) > 1 and path.parts[0] == subtree, '接续包材料路径越界')
     return path
 
 

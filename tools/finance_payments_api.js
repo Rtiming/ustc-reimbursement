@@ -1,7 +1,10 @@
 /* 日常支付：个人卡取学校候选；对公只使用同单已完整绑定的收款身份。 */
 async function reimbursementPaymentsBuild(c) {
   'use strict';
-  const requests=[],http=createReimbursementHttp(c.expected_userid,{prefix:'PAYMENTS_API',requests,timeout:15000,allowed:['definition','gridDefinition','query','paymentCandidate','button','bankCheck','procedure']});
+  const interval=c.payment_binding_interval_ms??0;
+  if(![0,200,1000,2000].includes(interval))throw Error('PAYMENTS_API_READ_INTERVAL');
+  const requests=[],baseHttp=createReimbursementHttp(c.expected_userid,{prefix:'PAYMENTS_API',requests,timeout:15000,readRecoveryAttempts:c.read_recovery_attempts??0,readRecoveryDelay:c.payment_binding_interval_ms??0,allowed:['definition','gridDefinition','query','paymentCandidate','button','bankCheck','procedure']});
+  const http={...baseHttp,post:async(...args)=>{if(interval)await new Promise(resolve=>setTimeout(resolve,interval));return baseHttp.post(...args);}};
   const {moneyCents,decode}=ReimbursementHttpValues;
   if(!Array.isArray(c.payments)||!c.payments.length)throw Error('PAYMENTS_API_PAYMENT_LIST');
   const corporatePayments=c.payments.filter(p=>p.mode==='corporate_transfer');
@@ -25,8 +28,22 @@ async function reimbursementPaymentsBuild(c) {
   const definition=await http.post('loadDefinition.action?type=W',{winno:'13',projid:'WF_YBX'});
   const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
   const projected=Object.fromEntries(['wins','funcs','funcMap','actMap'].map(k=>[k,definition[k]]));
-  const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(canonical(projected)))))].map(v=>v.toString(16).padStart(2,'0')).join('');
+  const hash=await ReimbursementPageContract.sha256(JSON.stringify(canonical(projected)));
   if(hash!==c.payments_contract.definition_sha256) throw Error('PAYMENTS_API_DEFINITION_CHANGED');
+  let draftEntry=null;
+  if(c.draft_context_contract){
+    const contract=c.draft_context_contract;
+    const entry=await http.post('loadDefinition.action?type=W',{winno:'70',projid:'WF_YBX'});
+    const projected=Object.fromEntries(['wins','funcs','funcMap','actMap'].map(k=>[k,entry[k]]));
+    const digest=await ReimbursementPageContract.sha256(JSON.stringify(canonical(projected)));
+    const buttons=entry.wins.flatMap(w=>(w.func_btns||[]).filter(b=>b.btnguid===contract.button));
+    if(contract.schema!=='ustc-existing-draft-context-contract-v1'||digest!==contract.definition_sha256||buttons.length!==1||
+       entry.funcs.find(f=>String(f.funcno)==='101')?.multifields!=='t.serial_no'||buttons[0].caption!=='修改'||
+       buttons[0].check_func!==contract.check_func||JSON.stringify(buttons[0].procs)!==JSON.stringify(contract.procs)||
+       buttons[0].pre_compute||buttons[0].jscontent||buttons[0].customFunc||buttons[0].wf_enabled||buttons[0].hasIntf_beforeclick||buttons[0].hasIntf_afterclick)
+      throw Error('PAYMENTS_API_DRAFT_ENTRY_CHANGED');
+    draftEntry=buttons[0];
+  }
   const win=definition.wins.find(w=>String(w.winno)==='13');
   const save=win?.func_btns.find(b=>b.btnguid===c.payments_contract.save_button);
   if(!save || save.pre_compute || save.jscontent || save.wf_enabled || save.hasIntf_beforeclick || save.hasIntf_afterclick)
@@ -51,9 +68,22 @@ async function reimbursementPaymentsBuild(c) {
       moneyCents(target['19'][0].CLR_AMT||'0')!==0n) throw Error('PAYMENTS_API_SUMMARY');
   // 完整保存过程会带上所有支付方式；拒绝静默覆盖其他非空支付或借款抵扣。
   for(const [no,rows] of Object.entries(target)) if(!['19',...(corporate?['24']:[]),...(bankPayments.length?['22']:[]),...(cards.length?['285']:[])].includes(no) &&
-    !(no==='24'&&rows.every(row=>row.AMOUNT!==''&&moneyCents(row.AMOUNT)===0n)) && rows.some(row=>
+    !(no==='994'&&rows.length===1&&rows[0].TRANSFER==='转其他费用'&&rows[0].AMOUNT==='0.00'&&['ZR_PROJ','PROJ_NAME','REMARK'].every(k=>rows[0][k]==='')) &&
+    !(['22','24'].includes(no)&&rows.every(row=>row.AMOUNT!==''&&moneyCents(row.AMOUNT)===0n)) && rows.some(row=>
       Object.entries(row).some(([key,value])=>value && !/^0(?:\.0{1,2})?$/.test(value) && !['IS_ENTRUST_BJ_LABORATORY'].includes(key))))
     throw Error('PAYMENTS_API_OTHER_PAYMENT_PRESENT:'+no);
+  // 学校按发票自动带出0元销方汇款建议行；其中账号空白/非纯数字的行会使整单保存被
+  // “汇款-银行账号必须为纯数字”拒绝。未计划对公汇款时只移除这类0元占位行，
+  // 有金额或账号合规的行原样保留；移除清单写入报告供核对。
+  const droppedRemittance=[];
+  if(!corporate&&Array.isArray(target['24'])&&target['24'].length>1){
+    const kept=target['24'].filter(row=>{
+      const placeholder=row.AMOUNT!==''&&moneyCents(row.AMOUNT)===0n&&!/^[0-9]+$/.test(String(row.BANKACNT||'').replaceAll(' ',''));
+      if(placeholder)droppedRemittance.push({name:row.BANKSNAME,account:row.BANKACNT,bank:row.BANKNAME,amount:row.AMOUNT});
+      return !placeholder;
+    });
+    if(kept.length)target['24']=kept;else droppedRemittance.length=0;
+  }
   const current=target['22'].filter(row=>row.SNO || moneyCents(row.AMOUNT||'0')>0n);
   const bindings=[],cardBindings=[],corporateBindings=[];let cardSelection=null;
   if(cards.length){
@@ -62,7 +92,7 @@ async function reimbursementPaymentsBuild(c) {
     if(!contract||contract.winno!=='584')throw Error('PAYMENTS_API_CARD_CONTRACT_REQUIRED');
     const d=await http.post('loadDefinition.action?type=W',{winno:'584',projid:'WF_YBX'});
     const p=Object.fromEntries(['wins','funcs','funcMap','actMap'].map(k=>[k,d[k]]));
-    const digest=async value=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(canonical(value)))))].map(n=>n.toString(16).padStart(2,'0')).join('');
+    const digest=async value=>await ReimbursementPageContract.sha256(JSON.stringify(canonical(value)));
     if(await digest(p)!==contract.definition_sha256)throw Error('PAYMENTS_API_CARD_DEFINITION_CHANGED');
     const raw=await http.post('loadDefinition.action?type=Q',{funcNo:'793',projid:'WF_YBX'});
     if(!Array.isArray(raw)||raw.length!==1||await digest(raw[0])!==contract.query_definition_sha256)throw Error('PAYMENTS_API_CARD_QUERY_CHANGED');
@@ -143,7 +173,16 @@ async function reimbursementPaymentsBuild(c) {
         for(const key of ['t.banksname','t.bankacnt','t.bankname','t.amount']){const f=native.formFields.find(f=>f.fieldname===key);if(!f||f.readonly||f.hidden)throw Error('PAYMENTS_API_NEW_CORPORATE_FIELD_NOT_EDITABLE');}
         Object.assign(row,{BANKSNAME:p.name,BANKACNT:p.bank_account.replaceAll(' ',''),BANKNAME:bank.branchcode+'/'+bank.branchname,AMOUNT:p.amount});
         if(Object.hasOwn(p,'remark'))row.REMARK=p.remark;
-        rows[index]=row;used.add(index);corporateBindings.push({row_index:index,name:p.name,account:row.BANKACNT,bank_name:row.BANKNAME,resolve_required:true});continue;
+        const nonTaxpayer=p.verified_non_taxpayer_reference;
+        if(nonTaxpayer&&(nonTaxpayer.schema!=='ustc-paid-non-taxpayer-reference-v1'||nonTaxpayer.paid!==true||nonTaxpayer.taxpayer_ord!==''||
+          nonTaxpayer.name!==p.name||nonTaxpayer.account!==row.BANKACNT||nonTaxpayer.bank_name!==row.BANKNAME||
+          !/^[a-f0-9]{64}$/.test(nonTaxpayer.reference?.sha256||'')||!Array.isArray(nonTaxpayer.current_sources)||!nonTaxpayer.current_sources.length))throw Error('PAYMENTS_API_NON_TAXPAYER_SOURCE');
+        if(nonTaxpayer){
+          const f=native.formFields.find(f=>f.fieldname==='t.is_entrust_bj_laboratory');
+          if(f?.initdata==='N')row.IS_ENTRUST_BJ_LABORATORY='N';
+        }
+        rows[index]=row;used.add(index);corporateBindings.push({row_index:index,name:p.name,account:row.BANKACNT,bank_name:row.BANKNAME,resolve_required:true,
+          ...(nonTaxpayer?{non_taxpayer_reference:nonTaxpayer}:{})});continue;
       }
       if(used.has(matches[0].index))throw Error('PAYMENTS_API_EXISTING_CORPORATE_IDENTITY_REQUIRED');
       const {row,index}=matches[0];used.add(index);
@@ -195,14 +234,90 @@ async function reimbursementPaymentsBuild(c) {
   const report={ok:true,complete:true,action:'payments-prepare',case_id:c.case_id,serial:c.serial,expected_userid:c.expected_userid,
     business_transport:'native_http',system_write:false,save_dispatched:false,page_context_modified:false,bill:read.bill,
     original,changes,bank_bindings:bindings,card_bindings:cardBindings,corporate_bindings:corporateBindings,bank_check_flag:flag,definition_sha256:hash,
+    ...(droppedRemittance.length?{dropped_zero_remittance:droppedRemittance}:{}),
     requests:[...read.requests,...requests],observed_at:new Date().toISOString()};
-  return {report,http,requests,context,set,get,definition,win,save,target,cardSelection,read};
+  return {report,http,requests,context,set,get,definition,win,save,target,cardSelection,read,draftEntry};
 }
 
 async function reimbursementPaymentsPrepare(c){return (await reimbursementPaymentsBuild(c)).report;}
 
+async function reimbursementPaymentsWireComparison(built,c){
+  const $=window.jQuery,fn=$.page?.btn?.generateCmd;
+  if(!c.payments_contract.native_serializer_sha256||typeof fn!=='function'||$.UC!==$.userContext)return null;
+  const digest=ReimbursementPageContract.sha256;
+  if(await digest(String(fn))!==c.payments_contract.native_serializer_sha256)throw Error('PAYMENTS_API_NATIVE_SERIALIZER_CHANGED');
+  const original=$.UC.userData,context=JSON.parse(JSON.stringify(built.context)),nativeContext={},page=$.page,originalPages=page.list;
+  if(typeof page.idFunc?.getCurrPageKey!=='function'||!page.mainWin||!originalPages||!Array.isArray(built.definition?.wins))throw Error('PAYMENTS_API_NATIVE_PAGE_SCOPE');
+  const pageKey=page.idFunc.getCurrPageKey(page.mainWin[page.idFunc.getCurrPageKey()]);
+  if(typeof pageKey!=='string'||!pageKey)throw Error('PAYMENTS_API_NATIVE_PAGE_SCOPE');
+  const formScope=built.definition.wins.map(w=>String(w.funcno));
+  if(formScope.some(no=>!/^\d+$/.test(no)))throw Error('PAYMENTS_API_NATIVE_PAGE_SCOPE');
+  let command;
+  // 学校生成器只收当前页面所含表单。同步序列化期间绑定已核W13元数据，网络前恢复原引用。
+  try{page.list={...originalPages,[pageKey]:{...originalPages[pageKey],wins:built.definition.wins}};$.UC.userData=context;command=fn.call(page.btn,built.save.check_func,built.save.procs,null,nativeContext);}
+  finally{$.UC.userData=original;page.list=originalPages;}
+  if(nativeContext['61-SERIALNO']!==c.serial||nativeContext['0-G0SERIALNO']!==c.serial||nativeContext['0-USERINFO.USERID']!==c.expected_userid)
+    throw Error('PAYMENTS_API_NATIVE_SERIALIZER_IDENTITY');
+  for(const match of [built.save.check_func,...built.save.procs].join(';').matchAll(/#(\d+-[A-Za-z0-9_.-]+)#/g)){
+    const token=match[1].toUpperCase(),no=token.split('-')[0],source=(no==='0'?'':'WF_YBX$')+token;
+    const nativeKey=formScope.includes(no)?source:token;
+    if(!Object.hasOwn(nativeContext,nativeKey)||String(nativeContext[nativeKey]??'')!==String(context[source]??''))throw Error('PAYMENTS_API_NATIVE_CONTEXT_FIELD:'+token);
+  }
+  const expected=ReimbursementNativeProtocol.command(built.save.check_func,built.save.procs,built.context,{});
+  const compact=text=>{let result='',quoted=false,escaped=false;for(const ch of text){if(quoted){result+=ch;if(escaped)escaped=false;else if(ch==='\\')escaped=true;else if(ch==='"')quoted=false;}else if(ch==='"'){quoted=true;result+=ch;}else if(!/\s/.test(ch))result+=ch;}return result;};
+  return {native_command:command,expected_command:expected,equal:command===expected,equivalent:compact(command)===compact(expected),native_context:nativeContext,
+    native_sha256:await digest(command),expected_sha256:await digest(expected),native_form_scope:formScope,
+    page_context_restored:$.UC.userData===original&&page.list===originalPages};
+}
+
+function reimbursementPaymentsTargetContext(built,c){
+  const {context,set}=built;
+  for(const native of built.definition.funcs){
+    const no=String(native.funcno);
+    for(const key of Object.keys(context))if(key.startsWith('WF_YBX$'+no+'-'))delete context[key];
+    if(!built.target[no])continue;
+    const rows=built.target[no];
+    for(const field of native.formFields){
+      const key=field.fieldname.replace(/^t\./,'').toUpperCase();
+      set(no+'-'+field.fieldname,rows.map(r=>r[key]).join(native.multiRec?'$|':''));
+    }
+    if(native.multiRec)set(no+'-MULTICOUNT',String(rows.length));
+  }
+  set('61-serialno',c.serial);set('0-g0Serialno',c.serial);set('61-bankcheck_id','');
+  return context;
+}
+
+function reimbursementPaymentsButtonContext(built){
+  // 按学校当前表单和按钮引用构造事务上下文，不能带入其他单据的61缓存。
+  const result={},forms=new Set(built.definition.funcs.map(f=>String(f.funcno)));
+  const refs=new Set([built.save.check_func,...built.save.procs].flatMap(spec=>[...spec.matchAll(/#(\d+-[A-Za-z0-9_.-]+)#/g)].map(m=>(m[1].startsWith('0-')?'':'WF_YBX$')+m[1].toUpperCase())));
+  for(const[key,value]of Object.entries(built.context)){
+    const no=/^WF_YBX\$(\d+)-/.exec(key)?.[1];
+    if(key.startsWith('0-')||no&&forms.has(no)||refs.has(key))result[key]=value;
+  }
+  return result;
+}
+
+// 仅重建学校的检查函数请求，过程列表为空；不调用保存、三要素或收款身份创建。
+async function reimbursementPaymentsValidate(c){
+  const built=await reimbursementPaymentsBuild(c),p=built.report;
+  if(p.bank_check_flag!=='F'||p.card_bindings.length||p.corporate_bindings.some(b=>b.resolve_required)||!built.save.check_func)
+    throw Error('PAYMENTS_API_VALIDATION_SCOPE');
+  const context=reimbursementPaymentsTargetContext(built,c);
+  const wire=await reimbursementPaymentsWireComparison(built,c);
+  const raw=await built.http.post('commonUpdate_responseButtonEvent.action',{
+    cmd:ReimbursementNativeProtocol.command(built.save.check_func,[],context,{}),
+    projid:'WF_YBX',userContext:JSON.stringify(context),async:false
+  },'text');
+  if(typeof raw!=='string'||raw.length>65536)throw Error('PAYMENTS_API_VALIDATION_RESPONSE');
+  let parsed=null,parse_error=null;
+  try{parsed=ReimbursementNativeProtocol.response(raw,[]);}catch(error){parse_error=String(error.message);}
+  return {...p,action:'payments-validate',validation_response:raw,validation_result:parsed,validation_parse_error:parse_error,
+    system_write:false,save_dispatched:false,procedure_count:0,wire_comparison:wire?Object.fromEntries(Object.entries(wire).filter(([k])=>k!=='native_context')):null,requests:[...p.requests,...built.requests.slice(p.requests.length)]};
+}
+
 async function reimbursementPaymentsSave(c){
-  let dispatched=false,prepared=null,cardSelectionProof=null;const corporateResolution=[],traceGroups=[];
+  let dispatched=false,prepared=null,cardSelectionProof=null,saveResponse=null;const corporateResolution=[],traceGroups=[],draftInitialization=[],paymentInitialization=[];
   const traces=()=>traceGroups.flatMap(g=>[...g.initial,...g.own.slice(g.length)]);
   const traceBuild=b=>traceGroups.push({initial:b.report.requests,own:b.requests,length:b.requests.length});
   try{
@@ -238,19 +353,56 @@ async function reimbursementPaymentsSave(c){
     }
     if(!Object.keys(prepared.changes).length) return {...prepared,action:'payments-save',state:dispatched?'saved_independent_readback_required':'already_matches_readback_required',
       system_write:dispatched,save_dispatched:dispatched,card_selection:cardSelectionProof,corporate_resolution:corporateResolution,requests:traces(),requires_readback:true};
-    const {context,set}=built;
-    for(const native of built.definition.funcs) {
-      const no=String(native.funcno);
-      for(const key of Object.keys(context)) if(key.startsWith('WF_YBX$'+no+'-')) delete context[key];
-      if(!built.target[no]) continue;
-      const rows=built.target[no];
-      for(const field of native.formFields) {
-        const key=field.fieldname.replace(/^t\./,'').toUpperCase();
-        set(no+'-'+field.fieldname,rows.map(r=>r[key]).join(native.multiRec?'$|':''));
+    if(built.draftEntry){
+      const before=prepared;
+      const contextKeys=new Set();
+      built.set('101-t.serial_no',c.serial);built.set('101-MultiRows',c.serial);built.set('101-MultiCount','1');
+      built.set('61-serialno',c.serial);built.set('0-g0Serialno',c.serial);
+      for(let i=0;i<built.draftEntry.procs.length;i++){
+        dispatched=true;
+        const proof={procedure_index:i,state:'dispatched'};draftInitialization.push(proof);
+        const raw=await ReimbursementNativeProtocol.boundCall(built.http,i===0?built.draftEntry.check_func:'',[built.draftEntry.procs[i]],built.context,{});
+        proof.response=raw;
+        const keys=[...raw.matchAll(/(?:local\(|;)([^():;]+):/g)].map(m=>m[1].trim());
+        const globals=new Set(['0-G0SERIALNO','0-ERP_TYPE','0-VUE_FLAG','0-UPDATE_LC_COUNT','0-NEED_TUROR','0-YBX_WF_NAME']);
+        const listFields=new Set(['101-T.PROJECT_ID','101-T.BUSINESS_ID','101-T.WF_NAME','101-T.UNI_KEY','101-T.NODE_ID','101-T.BASETABLE_KEY','101-T.SERIAL_NO']);
+        if(keys.some(k=>!/^61-[A-Za-z0-9_.]+$/i.test(k)&&!globals.has(k.toUpperCase())&&!listFields.has(k.toUpperCase())))throw Error('PAYMENTS_API_DRAFT_CONTEXT_KEYS');
+        // 学校修改入口在local块末尾另带一个pass标记；只在此固定合同去除它。
+        const normalized=raw.replace(/;pass\)$/,')').replace(/;\s+(?=[A-Za-z0-9]+-)/g,';');
+        ReimbursementNativeProtocol.applyResponse(normalized,built.context,keys);proof.state='accepted';
+        keys.forEach(k=>contextKeys.add((k.startsWith('0-')?'':'WF_YBX$')+k.toUpperCase()));
+        if(built.get('61-serialno')!==c.serial||built.get('0-g0Serialno')!==c.serial)throw Error('PAYMENTS_API_DRAFT_CONTEXT_IDENTITY');
+        if(built.get('61-new_serialno')&&built.get('61-new_serialno')!==c.serial)throw Error('PAYMENTS_API_DRAFT_CONTEXT_IDENTITY');
       }
-      if(native.multiRec) set(no+'-MULTICOUNT',String(rows.length));
+      const initializedContext=built.context;
+      built=await reimbursementPaymentsBuild(c);prepared=built.report;traceBuild(built);
+      for(const key of contextKeys)built.context[key]=initializedContext[key];
+      for(const key of ['original','changes','bank_bindings','card_bindings','corporate_bindings','bank_check_flag','definition_sha256'])
+        if(JSON.stringify(prepared[key])!==JSON.stringify(before[key]))throw Error('PAYMENTS_API_DRAFT_INITIALIZATION_CHANGED_FIELDS:'+key);
     }
-    set('61-serialno',c.serial);set('61-bankcheck_id','');
+    if(c.bound_procedures&&prepared.bank_bindings.length>1){
+      const before=prepared,procs=built.win.beforeLoadProcs;
+      if(!Array.isArray(c.payments_contract.before_load_procs)||JSON.stringify(procs)!==JSON.stringify(c.payments_contract.before_load_procs))throw Error('PAYMENTS_API_BEFORE_LOAD_CONTRACT');
+      built.set('61-serialno',c.serial);built.set('0-g0Serialno',c.serial);
+      const keys=new Set();
+      for(let i=0;i<procs.length;i++){
+        dispatched=true;const proof={procedure_index:i,state:'dispatched'};paymentInitialization.push(proof);
+        const raw=await ReimbursementNativeProtocol.boundCall(built.http,'',[procs[i]],built.context,{});proof.response=raw;
+        const fields=[...raw.matchAll(/(?:local\(|;)([^():;]+):/g)].map(m=>m[1].trim());
+        const allowed=new Set((c.payments_contract.before_load_return_fields||[]).map(k=>k.toUpperCase()));
+        if(fields.some(k=>!allowed.has(k.toUpperCase())))throw Error('PAYMENTS_API_BEFORE_LOAD_KEYS');
+        ReimbursementNativeProtocol.applyResponse(raw.replace(/;pass\)$/,')').replace(/;\s+(?=[A-Za-z0-9]+-)/g,';'),built.context,fields);proof.state='accepted';
+        fields.forEach(k=>keys.add((k.startsWith('0-')?'':'WF_YBX$')+k.toUpperCase()));
+        if(built.get('61-serialno')!==c.serial||built.get('0-g0Serialno')!==c.serial)throw Error('PAYMENTS_API_BEFORE_LOAD_IDENTITY');
+      }
+      const initialized=built.context;built=await reimbursementPaymentsBuild(c);prepared=built.report;traceBuild(built);
+      for(const[key,value]of Object.entries(initialized))
+        if(key.startsWith('0-')||key.startsWith('WF_YBX$61-')||keys.has(key))built.context[key]=value;
+      for(const key of ['original','changes','bank_bindings','card_bindings','corporate_bindings','bank_check_flag','definition_sha256'])
+        if(JSON.stringify(prepared[key])!==JSON.stringify(before[key]))throw Error('PAYMENTS_API_BEFORE_LOAD_CHANGED_FIELDS:'+key);
+    }
+    const {context,set}=built;
+    reimbursementPaymentsTargetContext(built,c);
     if(prepared.bank_check_flag!=='F'&&prepared.bank_bindings.length) {
       const username=built.get('0-userinfo.username');if(typeof username!=='string' || !username) throw Error('PAYMENTS_API_OPERATOR_NAME');
       const data=prepared.bank_bindings.map(b=>({check_name:b.name,check_idcard:'*',check_opt_unino:c.expected_userid,
@@ -262,14 +414,26 @@ async function reimbursementPaymentsSave(c){
       set('61-bankcheck_id',token);
     }
     const command=ReimbursementNativeProtocol.command(built.save.check_func,built.save.procs,context,{});
+    const buttonContext=reimbursementPaymentsButtonContext(built);
     built.http.guard();dispatched=true;
-    const raw=await built.http.post('commonUpdate_responseButtonEvent.action',{cmd:command,projid:'WF_YBX',userContext:JSON.stringify(context),async:false},'text');
+    // 多人批量保存须使用学校生成器的命令及原生userContext键名。
+    // 生成器只在同步构造期间读取目标副本，网络请求之前恢复页面原引用。
+    // 单过程绑定会仅保存第一人，不能用于多人；pass仍须完整独立回读。
+    const multiBank=prepared.bank_bindings.length>1;
+    let raw;
+    if(c.bound_procedures&&multiBank&&c.payments_contract.native_serializer_sha256){
+      const wire=await reimbursementPaymentsWireComparison(built,c);
+      if(!wire?.equivalent||!wire.page_context_restored)throw Error('PAYMENTS_API_NATIVE_SERIALIZATION_DIFFERENT');
+      raw=await built.http.post('commonUpdate_responseButtonEvent.action',{cmd:wire.native_command,projid:'WF_YBX',userContext:JSON.stringify(wire.native_context),async:false},'text');
+    }else raw=c.bound_procedures&&!multiBank?await ReimbursementNativeProtocol.boundCall(built.http,built.save.check_func,built.save.procs,context,{}):await built.http.post('commonUpdate_responseButtonEvent.action',{cmd:command,projid:'WF_YBX',userData:JSON.stringify(buttonContext),userContext:JSON.stringify(buttonContext),async:false},'text');
+    // 先留住原响应，再解析；格式未知时也能追查校验提示，不能靠重发请求取证。
+    saveResponse={received:true,type:typeof raw,text:typeof raw==='string'?raw:null};
     if(!ReimbursementNativeProtocol.response(raw,[]).accepted) throw Error('PAYMENTS_API_SAVE_REJECTED');
     return {...prepared,action:'payments-save',state:'saved_independent_readback_required',system_write:true,save_dispatched:true,
-      requires_readback:true,card_selection:cardSelectionProof,corporate_resolution:corporateResolution,requests:traces()};
+      requires_readback:true,card_selection:cardSelectionProof,corporate_resolution:corporateResolution,draft_initialization:draftInitialization,payment_initialization:paymentInitialization,save_response:saveResponse,requests:traces()};
   }catch(error){
     return {ok:false,complete:false,action:'payments-save',case_id:c.case_id,serial:c.serial,expected_userid:c.expected_userid,
-      business_transport:'native_http',system_write:dispatched,save_dispatched:dispatched,prepared,card_selection:cardSelectionProof,corporate_resolution:corporateResolution,requests:traces(),requires_readback:true,
+      business_transport:'native_http',system_write:dispatched,save_dispatched:dispatched,prepared,card_selection:cardSelectionProof,corporate_resolution:corporateResolution,draft_initialization:draftInitialization,payment_initialization:paymentInitialization,save_response:saveResponse,requests:traces(),requires_readback:true,
       state:dispatched?'unknown_save_readback_required':'rejected_before_save',error:String(error.message)};
   }
 }

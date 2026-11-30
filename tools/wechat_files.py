@@ -109,6 +109,7 @@ def discover_roots(home=None):
         current = data / 'Documents/xwechat_files'
         for account in children(current):
             add(account / 'msg/attach', 'wechat_current')
+            add(account / 'msg/file', 'wechat_current')
         old = data / 'Library/Application Support' / bundle
         for level_one in children(old):
             add(level_one / 'Message/MessageTemp', 'wechat_legacy')

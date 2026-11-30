@@ -93,6 +93,30 @@ class NativeAmountTests(unittest.TestCase):
         self.job('save_without_rows','inspect')
         with self.assertRaises(ValueError):n.verify_ack(pending,read_json(self.jobs['save_without_rows']/'output.json'),'saved')
 
+    def test_explicit_school_open_refusal_closes_without_replaying_amount(self):
+        self.job('inventory','inspect')
+        opened=self.job('open','open',source_job_id='inventory',source_artifact_id='output')/'output.json'
+        receipt=read_json(opened)
+        receipt['result'].update(ok=False,initialized=False,error='NATIVE_PROTOCOL_RESPONSE_UNKNOWN',
+            native_response='#left#font class="cont_tipword_NORMAL"#right#测试组不可以修改金额。#left#/font#right#@',
+            requests=[{'endpoint':'commonUpdate_responseButtonEvent.action','status':'received'}])
+        atomic_json(opened,receipt)
+        pending=read_json(self.pending)
+        observed_path=self.job('unchanged_after_refusal','inspect')/'output.json'
+        observed=read_json(observed_path)
+        self.assertTrue(n.verify_ack(pending,observed,'not_applied')['initialization_rejected_by_school'])
+        changed=copy.deepcopy(observed)
+        changed['result']['bill']['t.total_amt']='11.00'
+        with self.assertRaises(ValueError):n.verify_ack(pending,changed,'not_applied')
+        wrong=copy.deepcopy(receipt)
+        wrong['result']['native_response']='unexpected native response'
+        atomic_json(opened,wrong)
+        with self.assertRaises(ValueError):n.verify_ack(pending,observed,'not_applied')
+        atomic_json(opened,receipt)
+        acknowledge(self.paths,observed_path,'学校明确拒绝，原金额和分组均未变化','not_applied')
+        self.assertFalse(self.pending.exists())
+        self.assertEqual(self.steps.count('reimbursementAmountSave'),0)
+
     def test_original_init_then_one_save_and_independent_persistent_rows_ack(self):
         pending,observed=self.save_read();proof=n.verify_ack(pending,observed,'saved')
         self.assertTrue(proof['invoice_row_persistence_verified']);self.assertTrue(proof['final_target_reached']);self.assertEqual(proof['claim_total'],'10.00')
@@ -140,6 +164,39 @@ class NativeAmountTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(),original);self.assertEqual(self.steps.count('reimbursementAmountSave'),1);marker.assert_called_once()
         self.assertTrue(n.verify_ack(pending,read_json(folder/'output.json'),'saved')['financial_amount_verified'])
 
+
+    def test_recovery_uses_frozen_contract_after_metadata_changes(self):
+        pending,_=self.save_read()
+        input_path=Path(pending['verification']['input']['path'])
+        saved_path=Path(pending['verification']['save_receipt'])
+        adapter=Path(read_json(input_path)['adapter']['path'])
+        protected={p:p.read_bytes() for p in (self.pending,input_path,saved_path,adapter)}
+        folder=self.root/'new-version'
+        folder.mkdir()
+        original_read=n.read
+
+        def changed_contract(path):
+            value=original_read(path)
+            if Path(path)==n.ROOT/'data/finance_amount_contract.json':
+                return {**value,'normalizers':{},'history':[]}
+            return value
+
+        with patch.object(n,'read',side_effect=changed_contract),patch.object(n,'browser',side_effect=self.runtime):
+            self.assertEqual(n.run(input_path,folder/'output.json',recover=True),0)
+        self.assertEqual(self.steps.count('reimbursementAmountSave'),1)
+        self.assertTrue(all(p.read_bytes()==data for p,data in protected.items()))
+        acknowledge(self.paths,folder/'output.json','冻结原金额意图与独立金额回读','saved')
+        self.assertFalse(self.pending.exists())
+
+    def test_recovery_rejects_changed_frozen_amount_adapter(self):
+        pending,_=self.save_read()
+        input_path=Path(pending['verification']['input']['path'])
+        adapter=Path(read_json(input_path)['adapter']['path'])
+        adapter.write_bytes(adapter.read_bytes()+b' ')
+        with patch.object(n,'browser')as browser,self.assertRaisesRegex(ValueError,'SHA'):
+            n.run(input_path,self.root/'rejected.json',recover=True)
+        browser.assert_not_called()
+        self.assertTrue(self.pending.exists())
 
     def test_known_legacy_cross_category_error_recovers_on_new_tab_without_save_replay(self):
         import finance_amount_recovery as recovery

@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),fs=require('fs'),vm=require('vm'),crypto=require('crypto');
-const source=['finance_http.js','finance_native_form.js','finance_native_protocol.js','finance_returned_api.js'].map(n=>fs.readFileSync('tools/'+n,'utf8')).join('\n');
+const source=['finance_page_contract.js','finance_http.js','finance_native_form.js','finance_native_protocol.js','finance_returned_api.js'].map(n=>fs.readFileSync('tools/'+n,'utf8')).join('\n');
 const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
 function fixture(mode='ok'){
  const button={btnguid:'modify',caption:'修改',check_func:'`$'+'a'.repeat(32)+':#101-MultiRows#;#101-MultiCount#;#0-userinfo.userid#',procs:['`$'+'b'.repeat(32)+':#101-MultiRows#;#0-userinfo.userid#']};

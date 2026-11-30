@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),{webcrypto}=require('node:crypto');
-const code=['finance_native_form.js','finance_categories_api.js'].map(f=>fs.readFileSync(require('node:path').join(__dirname,'../tools',f),'utf8')).join('\n');
+const code=['finance_page_contract.js','finance_native_form.js','finance_categories_api.js'].map(f=>fs.readFileSync(require('node:path').join(__dirname,'../tools',f),'utf8')).join('\n');
 const guid='A'.repeat(32),row={group:'纸制品',group_key:'纸制品!P!1',subject:'30201',subject_name:'办公费',project:'F1',budget:'B1',amount:'10.00',parameters:'纸制品!P!1&30201&F1&B1'};
 const c={case_id:'fixture',serial:'123',expected_userid:'TEST001',expected_amount:'10.00',funding:[{code:'F1',amount:'10.00'}],funding_policy:{},categories_contract:{definition_sha256:'hash'},used_contracts:[],expense_categories:[{group:'纸制品',subject:'30202',subject_name:'印刷费',amount:'10.00',invoice_guids:[guid],source:'synthetic'}]};
 async function fixture(config,mode){
@@ -17,6 +17,11 @@ async function fixture(config,mode){
  const cell=(handler,name,amount)=>({getAttribute:()=>handler,textContent:name,closest:()=>({cells:[{},{},{},{},{textContent:amount}]})});
  const entry=cell("pageOpen_v1('发票信息','纸制品!P!1&30201&F1&B1')",'办公费','10.00');ctx.document={querySelectorAll:()=>[entry]};
  const rows=vm.runInContext("reimbursementCategoriesInventory(document,'123')",ctx);assert.equal(rows[0].group_key,row.group_key);
+ const initial=cell("pageOpen_v1('发票信息','纸制品!P!1&30201&&')",'办公费','10.00');
+ ctx.document={querySelectorAll:()=>[initial]};
+ assert.throws(()=>vm.runInContext("reimbursementCategoriesInventory(document,'123')",ctx));
+ const unassigned=vm.runInContext("reimbursementCategoriesInventory(document,'123',false,true)",ctx);
+ assert.equal(unassigned[0].project,'');assert.equal(unassigned[0].subject_name,'办公费');
  ctx.document={querySelectorAll:()=>[entry,entry]};assert.throws(()=>vm.runInContext("reimbursementCategoriesInventory(document,'123')",ctx));
  console.log('categories HTTP: original group/GUID/project/amount source binding, complete reads, policy isolation and unique preview passed');
 })().catch(e=>{console.error(e);process.exitCode=1});

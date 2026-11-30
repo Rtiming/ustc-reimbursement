@@ -1,0 +1,31 @@
+{
+  "schema": "ustc-option-profiles-v1",
+  "profiles": [
+    {
+      "id": "daily",
+      "match": {"system_mode": "daily"},
+      "options": {
+        "contract_exists": {"value": false, "source": "合成默认规则"},
+        "fixed_asset_form_exists": {"value": false, "source": "合成默认规则"},
+        "delegate_finance_print": {"value": false, "source": "合成默认规则"}
+      }
+    },
+    {
+      "id": "daily_electronic",
+      "match": {"system_mode": "daily", "originals_required": false},
+      "options": {
+        "delegate_finance_print": {"value": true, "source": "合成电子交付规则"},
+        "paper_signature_required": {"value": false, "source": "合成电子交付规则"}
+      }
+    },
+    {
+      "id": "synthetic_project",
+      "match": {"system_mode": "daily", "funding": "WW0000000777"},
+      "options": {
+        "return_location": {"value": "退单地点", "source": "合成项目规则"},
+        "includes_project_leader_expenses": {"value": false, "source": "合成项目规则"},
+        "acceptor_source": {"value": "project_advisor", "source": "合成项目规则"}
+      }
+    }
+  ]
+}
