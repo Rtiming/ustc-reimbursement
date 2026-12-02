@@ -14,6 +14,8 @@ from registered_session import RegisteredSession
 from registered_workflow import run_registered_workflow
 
 
+# 浏览器传输均为合成fixture，显式选择其Mac后端；不探测宿主浏览器。
+@patch('sys.platform', 'darwin')
 class RegisteredWorkflowTests(unittest.TestCase):
     def test_non_boolean_execute_never_reaches_a_financial_stage(self):
         with patch('registered_workflow._run_registered_workflow') as run:

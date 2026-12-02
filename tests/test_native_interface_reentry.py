@@ -74,6 +74,8 @@ class NativeInterfaceTests(unittest.TestCase):
         self.assertTrue(r['ok']);create.assert_called_once_with(window_id='8',silent=True)
 
 
+# 浏览器传输均为合成fixture，显式选择其Mac后端；不探测宿主浏览器。
+@patch('sys.platform', 'darwin')
 class BackendReentryTests(unittest.TestCase):
     def credential_failure(self):
         proof=self.root/'credential-reentry.json'

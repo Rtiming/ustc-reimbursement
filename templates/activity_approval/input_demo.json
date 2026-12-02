@@ -1,0 +1,32 @@
+{
+  "template_id": "ustc_activity_20260414",
+  "project_name": "演示活动填表样例",
+  "applicant_unit": "演示单位",
+  "application_date": "2026年9月",
+  "leader_name": "测试同学",
+  "leader_id": "TEST001",
+  "leader_phone": "00000000000",
+  "leader_email": "demo@example.invalid",
+  "start_date": "2026-10-01",
+  "end_date": "2026-10-02",
+  "participant_count": 10,
+  "off_campus": true,
+  "organization_plan": "本文件仅用于检查模板填表工具与打印版式，不对应真实报销。\n计划分组开展活动，统一安排交通，结束后整理活动记录。",
+  "budget_items": [
+    {
+      "name": "交通费",
+      "unit_price": "50.00",
+      "quantity": "10",
+      "amount": "500.00"
+    },
+    {
+      "name": "材料费",
+      "unit_price": "",
+      "quantity": "",
+      "amount": "100.00"
+    }
+  ],
+  "self_funded": "0.00",
+  "self_funding_source": "",
+  "requested_support": "600.00"
+}

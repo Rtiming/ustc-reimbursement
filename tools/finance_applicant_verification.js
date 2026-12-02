@@ -1,10 +1,12 @@
 /* Human SMS handoff only. No automatic opinion, approval, SMS send or code read. */
 async function reimbursementApplicantVerification(c) {
   const requests=[],h=createReimbursementHttp(c.expected_userid,{prefix:'APPLICANT_VERIFICATION',requests,timeout:15000,allowed:['definition','applicantVerificationStatus']});
-  const hash=async s=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)))].map(n=>n.toString(16).padStart(2,'0')).join('');
+  const hash=ReimbursementPageContract.sha256;
   const visible=e=>!!e?.getClientRects().length,$=window.jQuery;
-  if(c.authorized!==true||c.approval_opinion!=='同意')throw Error('APPLICANT_AUTHORITY_REQUIRED');
-  for(const [actual,expected]of [[String(window.before_sp_yzm),c.contract.verification_guard_sha256],[String(window.before_lc_agree),c.contract.agreement_guard_sha256],[String(window.yzm_jy_1362),c.contract.verification_callback_sha256],[String($.page.openExternal),c.contract.page_open_external_sha256],[String($.UC.setData),c.contract.context_set_data_sha256]])
+  if(c.authorized!==true||!['同意','拒绝'].includes(c.approval_opinion))throw Error('APPLICANT_AUTHORITY_REQUIRED');
+  const checks=[[String(window.before_sp_yzm),c.contract.verification_guard_sha256],[String(window.before_lc_agree),c.contract.agreement_guard_sha256],[String(window.yzm_jy_1362),c.contract.verification_callback_sha256],[String($.page.openExternal),c.contract.page_open_external_sha256],[String($.UC.setData),c.contract.context_set_data_sha256]];
+  if(c.approval_opinion==='拒绝')checks.push([String(window.before_lc_reject),c.contract.reject_guard_sha256]);
+  for(const [actual,expected]of checks)
     if(await hash(actual)!==expected)throw Error('APPLICANT_NATIVE_HANDLER_CHANGED');
   for(const[winno,key]of [['76','applicant_definition_sha256'],['1160','verification_definition_sha256']]){
     const d=await h.post('loadDefinition.action?type=W',{winno,projid:'WF_YBX'});
@@ -43,7 +45,7 @@ async function reimbursementApplicantVerification(c) {
   await wait(()=>visible(document.getElementById('formWF_YBX_109_t-remark')));
   if($.UC.bindData('#61-serialno#')!==c.serial||String($.UC.bindData('#61-node_id#'))!=='508')throw Error('APPLICANT_OPENED_ROLE_CHANGED');
   // The user's native SMS confirmation may continue this exact authorized original.
-  $.UC.setData('0-YZM_CAPTION','同意');
+  $.UC.setData('0-YZM_CAPTION',c.approval_opinion);
   $.page.openExternal('WF_YBX','1160','短信验证码');
   await wait(()=>visible(document.getElementById('formWF_YBX_1362_t-code')));
   return result();

@@ -1,0 +1,47 @@
+{
+  "schema": "flow-parser-profile.v1",
+  "name": "icbc_pdf",
+  "version": "1",
+  "verification_status": "synthetic_ready",
+  "format": "pdf_table",
+  "kind": "账单导出",
+  "channel": "银行直付",
+  "institution": "ICBC",
+  "institution_name": "中国工商银行",
+  "account_kind": "借记卡",
+  "account_regex": "(?:卡号|账号)[：:]\\s*(\\d{8,})",
+  "detect": {
+    "any_line_contains": [
+      "中国工商银行借记卡账户历史明细",
+      "ICBC Debit Account Transaction Statement"
+    ]
+  },
+  "columns": {
+    "occurred_at": [
+      "交易日期",
+      "Date"
+    ],
+    "amount": [
+      "交易金额",
+      "Amount"
+    ],
+    "balance_after": [
+      "账户余额",
+      "Balance"
+    ],
+    "description": [
+      "交易摘要",
+      "Description"
+    ],
+    "counterparty": [
+      "对方户名",
+      "Counterparty"
+    ]
+  },
+  "header_min_hits": 4,
+  "stop_markers": [
+    "合计",
+    "温馨提示"
+  ],
+  "time_basis": "交易日期"
+}

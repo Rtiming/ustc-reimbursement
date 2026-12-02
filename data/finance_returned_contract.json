@@ -49,8 +49,96 @@
       "btnOrderVariant": ""
     }
   },
+  "close_workflow_button": {
+    "btnguid": "A5130995F0B54759B0085863ABE9A3A0",
+    "caption": "修改关闭 流程",
+    "captionTag": "",
+    "icon": "",
+    "width": 99,
+    "height": 20,
+    "pre_compute": false,
+    "pre_check": false,
+    "call_proc": true,
+    "check_func": "",
+    "procs": [
+      "`$d470bb3bd7312b5f3949e9aa11021261:#101-t.uni_key#;#101-t.serial_no#;#0-userinfo.userid#"
+    ],
+    "post_check": false,
+    "acts": "",
+    "affects": "",
+    "jscontent": "",
+    "clickquery": false,
+    "clickqueryhint": "",
+    "autojump": false,
+    "btn_type": "normal",
+    "user_btn_ico": "",
+    "wf_enabled": true,
+    "wf_name": "#0-YBX_WF_NAME#",
+    "wf_state": "close",
+    "wf_unikey": "",
+    "wf_paramtype": "input",
+    "wf_trans": "",
+    "wf_comment": "",
+    "wf": {
+      "wfname": "#0-YBX_WF_NAME#",
+      "wfact": "",
+      "wfunikey": "#C-wf_inst.uni_key#",
+      "wfkey": "#C-wf_inst.basetable_key#",
+      "wfcomment": "",
+      "wfcollab": "none",
+      "wfvarstr": ""
+    },
+    "wfNodeId": "#C-wf_inst.node_id#",
+    "hasIntf_beforeclick": false,
+    "hasIntf_afterclick": false,
+    "btn_top": "false",
+    "btn_bottom": "true",
+    "btn_left": "false",
+    "btn_title": "false",
+    "sign_enabled": false,
+    "hint": "",
+    "btn_roles": "",
+    "customFunc": "",
+    "numSql": "",
+    "btnAlign": "left",
+    "wfsignenabled": false,
+    "wfsignstyle": "custom",
+    "wfsignstylevar": "",
+    "customCSS": "",
+    "btnOptions": {
+      "allowPushToPageHeader": "Y",
+      "allowFold": "Y",
+      "visibleJSCond": "1==1",
+      "asyncExecute": "N",
+      "btnOrderVariant": ""
+    }
+  },
   "accepted_status": "-3",
   "accepted_node": "578",
+  "accepted_states": [
+    {
+      "status": "-3",
+      "node": "578"
+    },
+    {
+      "status": "-2",
+      "node": "508"
+    }
+  ],
   "target_status": "-99",
-  "source": "School W70/W71 修改; rejected daily original only; 2026-11-02"
+  "source": "School W70/W71 修改及修改关闭 流程; rejected (-3/578) or unapproved own applicant node (-2/508) daily original only; 2026-12-02",
+  "normalizers": {},
+  "history": [
+    {
+      "kind": "migration",
+      "date": "2026-11-29",
+      "baseline": "802aad0",
+      "conclusion": "沿用已固定的SHA及指纹口径，新增规范化声明和换版历史"
+    },
+    {
+      "kind": "extension",
+      "date": "2026-12-02",
+      "conclusion": "补登记W71“修改关闭 流程”按钮，支持本人尚未审批的508节点(-2/508)同号退回草稿"
+    }
+  ]
 }

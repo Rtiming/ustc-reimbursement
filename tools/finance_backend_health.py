@@ -8,6 +8,12 @@ import sys
 import time
 
 
+def health_script(expected_userid):
+    from finance_http import source
+    return ('(async()=>{'+source('health')+'\nreturn JSON.stringify(await reimbursementBackendHealth('
+            +json.dumps(expected_userid)+'));})()')
+
+
 def check(case_id, tab_id, expected_userid, output):
     from edge_runtime import browser_lock
     from finance_backend import backend, mac_target, transport_identity
@@ -20,7 +26,7 @@ def check(case_id, tab_id, expected_userid, output):
     if backend() != 'edge_native_messaging':raise ValueError('后端核验只使用原生桥，不转模拟点击或AppleEvent')
     from finance_http import source as http_source
     source=http_source('health')
-    script='(async()=>{'+source+'\nreturn JSON.stringify(await reimbursementBackendHealth('+json.dumps(expected_userid)+'));})()'
+    script=health_script(expected_userid)
     base={'schema':'ustc-finance-backend-health-v1','case_id':case_id,'tab_id':tab_id,
           'browser_transport':transport_identity(),'source_sha256':hashlib.sha256(source.encode()).hexdigest(),
           'observed_at_utc':stamp(),'system_write':False}

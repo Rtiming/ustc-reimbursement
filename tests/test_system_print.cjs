@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
-const source=fs.readFileSync(path.join(__dirname,'../tools/system_print.js'),'utf8');
+const source=fs.readFileSync(path.join(__dirname,'../tools/finance_page_contract.js'),'utf8')+'\n'+fs.readFileSync(path.join(__dirname,'../tools/system_print.js'),'utf8');
 function fixture(options={}){
   const state={selected:[],opened:0,chosen:0,prompt:false};
   const vis=x=>({getClientRects:()=>[{}],...x});

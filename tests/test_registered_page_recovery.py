@@ -223,6 +223,7 @@ class PageRecoveryTests(unittest.TestCase):
         self.assertFalse(pending.exists())
         self.assertEqual(read_json(self.session.folder / 'page-relocation-original-2000000000.json'), intent)
 
+    @patch('sys.platform', 'darwin')
     def test_material_resume_refreshes_only_attachment_status(self):
         current = self.session.folder / 'current-result.json'
         atomic_json(current, {'applicant_ready_count': 31, 'attachments': {'ok': False}})

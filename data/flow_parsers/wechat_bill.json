@@ -1,0 +1,128 @@
+{
+  "verification_status": "real_verified",
+  "verified_evidence": "2026-12-01只读复核8份已登记原件，SHA-256与登记一致，重新解析共7491行（含重叠来源），各份笔数均与原登记一致。",
+  "schema": "flow-parser-profile.v1",
+  "name": "wechat_bill",
+  "version": "1",
+  "channel": "微信支付",
+  "kind": "账单导出",
+  "formats": [
+    "csv",
+    "xlsx"
+  ],
+  "encodings": [
+    "utf-8-sig",
+    "gb18030"
+  ],
+  "detect": {
+    "any_line_contains": [
+      "微信支付账单明细",
+      "微信支付账单"
+    ]
+  },
+  "header": {
+    "required": [
+      "occurred_at",
+      "amount",
+      "txn_ref"
+    ]
+  },
+  "columns": {
+    "occurred_at": [
+      "交易时间"
+    ],
+    "kind_text": [
+      "交易类型"
+    ],
+    "counterparty": [
+      "交易对方"
+    ],
+    "description": [
+      "商品"
+    ],
+    "direction": [
+      "收/支"
+    ],
+    "amount": [
+      "金额(元)",
+      "金额（元）",
+      "金额"
+    ],
+    "funding_text": [
+      "支付方式"
+    ],
+    "status": [
+      "当前状态"
+    ],
+    "txn_ref": [
+      "交易单号"
+    ],
+    "merchant_order_ref": [
+      "商户单号"
+    ],
+    "note": [
+      "备注"
+    ]
+  },
+  "direction_map": {
+    "支出": "支出",
+    "收入": "收入",
+    "/": "不计收支",
+    "": "不计收支",
+    "*": "不计收支"
+  },
+  "skip_status": [
+    "支付失败",
+    "已关闭",
+    "待支付",
+    "对方已退还",
+    "已撤销"
+  ],
+  "kind_rules": [
+    {
+      "field": "kind_text",
+      "contains": "退款",
+      "kind": "退款"
+    },
+    {
+      "field": "kind_text",
+      "contains": "信用卡还款",
+      "kind": "还款"
+    },
+    {
+      "field": "kind_text",
+      "contains": "提现",
+      "kind": "提现"
+    },
+    {
+      "field": "kind_text",
+      "contains": "充值",
+      "kind": "充值"
+    },
+    {
+      "field": "kind_text",
+      "contains": "零钱通",
+      "kind": "转账"
+    },
+    {
+      "field": "kind_text",
+      "contains": "理财通",
+      "kind": "转账"
+    },
+    {
+      "field": "kind_text",
+      "contains": "转账",
+      "kind": "转账"
+    },
+    {
+      "field": "kind_text",
+      "contains": "红包",
+      "kind": "转账"
+    }
+  ],
+  "period_regex": "起始时间：\\[([0-9-]+).*?终止时间：\\[([0-9-]+)",
+  "count_regex": "共(\\d+)笔记录",
+  "time_basis": "交易时间",
+  "timezone": "+08:00",
+  "note": "微信“账单→下载账单→用于个人对账”导出，表头前约16行说明；金额带¥。"
+}

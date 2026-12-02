@@ -331,7 +331,7 @@ def main(argv=None):
         selected = None if args.sequences is None else [int(value) for value in args.sequences.split(',')]
         if args.material_root and any(not value.is_absolute() for value in args.material_root):
             raise APIError('contact_material_root', '材料根须为明确绝对路径')
-        service = AssistantService(ROOT, args.material_root or [ROOT.parent])
+        service = AssistantService(ROOT, args.material_root)
         result = run_amendments(service, args.manifest, args.batch_index, selected, args.tab_id, args.expected_userid, args.execute)
     except (APIError, ValueError, OSError, KeyError) as error:
         parser.error(str(error))

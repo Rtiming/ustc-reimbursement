@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict'), fs = require('node:fs'), vm = require('node:vm');
 const {webcrypto, createHash} = require('node:crypto');
 const path = require('node:path');
-const source = ['finance_http.js','finance_native_protocol.js','finance_basic_api.js']
+const source = ['finance_page_contract.js','finance_http.js','finance_native_protocol.js','finance_basic_api.js']
   .map(p => fs.readFileSync(path.join(__dirname, '../tools', p), 'utf8')).join('\n');
 const canonical = x => Array.isArray(x) ? x.map(canonical) : x && typeof x === 'object' ?
   Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])])) : x;
@@ -10,8 +10,8 @@ async function run(mode, write = false) {
   const form = {funcno:'60', typeMap:{}, formFields:fields.map(n=>({id:'t-'+n, fieldname:'t.'+n, nullable:!['abst'].includes(n),
     format:n==='req_mobile'?'cellphone':'', Events:n==='lc_accepter'?[{proc:'$'+'b'.repeat(32)+'|#60-t.lc_accepter#,#61-serialno#'}]:[]})),
     formhtml:fields.map(n=>'<tr groupname="'+(mode==='allowance'&&n.startsWith('lc_accepter')?'9':n==='cl_abst'?'8':'0')+'"><td>#t.'+n+'#</td></tr>').join('')};
-  const save={btnguid:'SAVE',check_func:'',procs:['`$'+'c'.repeat(32)+':#60-t.abst#;#61-serialno#;#0-userinfo.userid#']};
-  const definition={wins:[{winno:43,beforeLoadProcs:['`$'+'a'.repeat(32)+':#61-serialno#;#0-userinfo.userid#'],func_btns:[save]}],funcs:[form],funcMap:{},actMap:{}};
+  const save={btnguid:'SAVE',check_func:'',procs:['`$de0672e3725903846b8a64f102f563d9:#60-t.abst#;#61-serialno#;#0-userinfo.userid#']};
+  const definition={wins:[{winno:43,beforeLoadProcs:['`$98b9301bd8d83454571421bc4a88cc6c:#61-serialno#;#0-userinfo.userid#'],func_btns:[save]}],funcs:[form],funcMap:{},actMap:{}};
   const hash=createHash('sha256').update(JSON.stringify(canonical(definition))).digest('hex');
   if(mode==='drift')save.pre_compute=true;
   const bound=Object.fromEntries(fields.map(n=>[n.toUpperCase(),n==='abst'?'Old':n==='untouched'?'Preserve me':'']));
@@ -21,17 +21,17 @@ async function run(mode, write = false) {
   const $={getProjID:()=> 'WF_YBX',UC:{userData:original,bindData:()=> 'TEST001'},ajax:o=>{
     sent.push(o); let result;
     if(o.url.startsWith('loadDefinition'))result=definition;
-    else if(o.url==='commonUpdate_responseButtonEvent.action'){
-      if (o.data.cmd.includes('`$'+'c'.repeat(32))) {
-        const ctx = JSON.parse(o.data.userContext);
+    else if(o.url==='common_callProc.action'&&['$de0672e3725903846b8a64f102f563d9','$98b9301bd8d83454571421bc4a88cc6c'].includes(o.data.procName)){
+      if (o.data.procName==='$de0672e3725903846b8a64f102f563d9') {
+        const ctx = JSON.parse(o.data.userData);
         assert.equal(ctx['WF_YBX$60-T.UNTOUCHED'],'Preserve me');
         assert.equal(ctx['WF_YBX$61-SERIALNO'],'123');
         assert.equal(ctx['WF_YBX$60-T.ABST'],'New');
-        assert.equal(sent.filter(x=>x.data.cmd?.includes('`$'+'c'.repeat(32))).length,1);
+        assert.equal(sent.filter(x=>x.data.procName==='$de0672e3725903846b8a64f102f563d9').length,1);
         if (mode==='timeout') return {done(){return this;},fail(fn){fn({},'timeout','timeout');return this;}};
         result=mode==='savejudge'?'judge:confirm':mode==='saveerror'?'error:rejected':'pass';
       } else {
-        assert(o.data.cmd.includes('`$'+'a'.repeat(32)));
+        assert.equal(o.data.procName,'$98b9301bd8d83454571421bc4a88cc6c');
         result=mode==='judge'?'judge:confirm':mode==='context'?'pass;local(0-userinfo.userid:OTHER)':'pass;local(60-groupname:'+(mode==='hidden'?'0':'8')+')';
       }
     } else {
@@ -54,7 +54,7 @@ async function run(mode, write = false) {
     if(mode==='noop')for(const [k,v] of Object.entries(plan.changes))bound[k.slice(2).toUpperCase()]=v;
     const expected=mode==='noop'?await vm.runInContext('reimbursementBasicPrepare('+JSON.stringify(c)+')',context):plan;
     const result=await vm.runInContext('reimbursementBasicSave('+JSON.stringify({...c,execute:mode!=='no_intent',expected_plan:expected})+')',context);
-    assert.equal(sent.filter(x=>x.data.cmd?.includes('`$'+'c'.repeat(32))).length,
+    assert.equal(sent.filter(x=>x.data.procName==='$de0672e3725903846b8a64f102f563d9').length,
       ['approved','plan_drift','no_intent','noop'].includes(mode)?0:1);
     return result;
   } finally {assert.equal(JSON.stringify(original),before);}

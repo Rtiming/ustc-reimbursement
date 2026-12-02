@@ -24,14 +24,16 @@ def source(adapter):
     if adapter=='approver':
         return '\n'.join((ROOT/name).read_text(encoding='utf-8')for name in ['finance_http.js','finance_business_api.js','finance_native_protocol.js','finance_native_form.js','finance_approver_api.js'])
     if adapter=='applicant':
-        return '\n'.join((ROOT/name).read_text(encoding='utf-8')for name in ['finance_http.js','finance_business_api.js','finance_native_protocol.js','finance_native_form.js','finance_applicant_api.js'])
+        return '\n'.join((ROOT/name).read_text(encoding='utf-8')for name in ['finance_account.js','finance_page_contract.js','finance_http.js','finance_business_api.js','finance_native_protocol.js','finance_native_form.js','finance_applicant_api.js'])
+    if adapter=='amount':
+        return '\n'.join((ROOT/name).read_text(encoding='utf-8')for name in ['finance_account.js','finance_page_contract.js','finance_http.js',*ADAPTERS['amount'],'finance_categories_api.js','finance_categories_candidates.js'])
     if adapter=='submission':
-        return '\n'.join((ROOT/name).read_text(encoding='utf-8')for name in ['finance_http.js',*ADAPTERS['amount'],'finance_remuneration_api.js'])
+        return '\n'.join((ROOT/name).read_text(encoding='utf-8')for name in ['finance_account.js','finance_page_contract.js','finance_http.js',*ADAPTERS['amount'],'finance_remuneration_api.js','finance_basic_api.js'])
     if adapter in {'funding','expenses'}:
-        return '\n'.join((ROOT/name).read_text(encoding='utf-8')for name in ['finance_http.js',*ADAPTERS['amount'],'finance_categories_api.js','finance_remuneration_api.js','finance_default_funding_api.js','finance_allowance_api.js','finance_domestic_allowance_api.js','finance_'+adapter+'_api.js'])
+        return '\n'.join((ROOT/name).read_text(encoding='utf-8')for name in ['finance_account.js','finance_page_contract.js','finance_http.js',*ADAPTERS['amount'],'finance_categories_api.js','finance_remuneration_api.js','finance_default_funding_api.js','finance_allowance_api.js','finance_domestic_allowance_api.js','finance_'+adapter+'_api.js'])
     if adapter in {'categories','split','remuneration','workflow'}:
-        return '\n'.join((ROOT/name).read_text(encoding='utf-8')for name in ['finance_http.js',*ADAPTERS['amount'],'finance_categories_api.js','finance_categories_candidates.js',*(['finance_split_api.js']if adapter=='split'else['finance_preview_api.js','finance_corporate_api.js','finance_payments_api.js','finance_default_funding_api.js','finance_allowance_api.js','finance_domestic_allowance_api.js','finance_expenses_api.js','finance_pre_review_api.js','finance_remuneration_api.js','finance_workflow_api.js']if adapter=='workflow'else['finance_remuneration_api.js']if adapter=='remuneration'else[])])
+        return '\n'.join((ROOT/name).read_text(encoding='utf-8')for name in ['finance_account.js','finance_page_contract.js','finance_http.js',*ADAPTERS['amount'],'finance_categories_api.js','finance_categories_candidates.js',*(['finance_split_api.js']if adapter=='split'else['finance_preview_api.js','finance_corporate_api.js','finance_payments_api.js','finance_default_funding_api.js','finance_allowance_api.js','finance_domestic_allowance_api.js','finance_expenses_api.js','finance_pre_review_api.js','finance_remuneration_api.js','finance_workflow_api.js']if adapter=='workflow'else['finance_remuneration_api.js']if adapter=='remuneration'else[])])
     if adapter not in ADAPTERS:
         raise ValueError('未知固定HTTP适配器')
     return '\n'.join((ROOT / name).read_text(encoding='utf-8')
-                     for name in ['finance_http.js', *ADAPTERS[adapter]])
+                     for name in ['finance_account.js','finance_page_contract.js','finance_http.js', *ADAPTERS[adapter]])

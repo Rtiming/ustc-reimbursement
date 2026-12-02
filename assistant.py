@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT/'tools'))
 from assistant_api import APIError as APIError, AssistantService
 from assistant_contract import dispatch_request, WORKFLOW_PHASES, CASE_PROFILES
+from run_report import format_lines
+from workflow_report import reported
 
 
 def batch_index_path(value):
@@ -45,6 +47,27 @@ def grouping_depth(value):
     return int(value)
 
 
+def wait_for_job(service, request, first, seconds, *, poll=2.0, sleep=None, clock=None):
+    """enqueue返回job_id后轮询result直到结束；超时只报告当前状态，不重放、不取消原任务。"""
+    import time
+    sleep = sleep or time.sleep
+    clock = clock or time.monotonic
+    if (not isinstance(request, dict) or request.get('method') != 'enqueue' or not isinstance(first, dict)
+            or not first.get('job_id') or seconds is None or seconds <= 0):
+        return first
+    query = {'method': 'result', 'params': {'case_id': request['params']['case_id'], 'job_id': first['job_id']}}
+    deadline = clock() + seconds
+    current = first
+    while True:
+        current = dispatch_request(service, query)
+        if not isinstance(current, dict) or current.get('status') not in ('queued', 'running'):
+            return current
+        if clock() >= deadline:
+            return {**current, 'wait_timed_out': True,
+                    'next': '任务仍在进行；稍后用result查询同一job_id，不要重新enqueue'}
+        sleep(poll)
+
+
 def main():
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
@@ -55,6 +78,8 @@ def main():
     ap.add_argument('--window-id', help='与当前后台标签同次inventory核实的窗口ID')
     ap.add_argument('--native-only-isolation', action='store_true',
                     help='原生通道自洽隔离：不用AppleEvent证明旧标签已关闭，只绑定本次原生标签并记录AE关闭状态不可证')
+    ap.add_argument('--bind-live', action='store_true',
+                    help='Mac原生桥：按本次inventory自动取命名空间，按请求tab_id定位窗口（等同手写--tab-namespace/--window-id）')
     ap.add_argument('--legacy-ae-tab-proof', action='store_true',
                     help='仅Mac后台通道遗留外案隔离：额外读取原AppleEvent完整标签属性，不切换业务通道')
     sub = ap.add_subparsers(dest='command', required=True)
@@ -73,6 +98,16 @@ def main():
     bridge.add_argument('--window-id', help='recover auto/verify用同次inventory的窗口ID')
     bridge.add_argument('--reason', help='recover auto写入恢复意图的原因说明')
     bridge.add_argument('--installed-review',type=batch_index_path,help='update专用：已核旧安装源码差异的冻结SHA回执')
+    access = sub.add_parser('access', help='本机财务会话盘点和静默整理')
+    access.add_argument('action', choices=['sessions','portal'])
+    access.add_argument('--tidy', action='store_true')
+    access.add_argument('--case-id')
+    access.add_argument('--expected-userid')
+    access.add_argument('--output', type=batch_index_path)
+    access.add_argument('--entry', help='门户契约登记的中文入口名称')
+    access.add_argument('--tab-id', help='当前已登记门户标签')
+    access.add_argument('--execute', action='store_true', help='静默导航；省略时只检查入口契约')
+    access.set_defaults(request_id=None)
     contacts = sub.add_parser('contacts', help='按原纸复核准备新联系人版本，或串行仅修正已登记草稿备注')
     contacts.add_argument('--phase', choices=['prepare','preview','run'], default='preview')
     contacts.add_argument('--batch-index', type=batch_index_path, required=True)
@@ -100,8 +135,23 @@ def main():
     s.add_argument('--with-ocr', action='store_true', help='显式安装并启用本机OCR模型；默认不启用')
     s.add_argument('--material-root', action='append', help='MCP可读取的本机材料目录，可重复；不搬移案件或登录状态')
     c = sub.add_parser('call', help='标准JSON请求：method和params；stdout仅JSON结果')
-    c.add_argument('--input', type=Path, required=True)
+    c.add_argument('--input', type=Path, required=True, help='UTF-8请求文件，或用 - 从标准输入读取')
     c.add_argument('--material-root', action='append')
+    c.add_argument('--wait', type=float, metavar='SECONDS',
+                   help='enqueue后等待任务结束再输出result（最多SECONDS秒）；只轮询result，不重放任务')
+    remote_call = sub.add_parser('remote', help='从当前设备调用已登记的Windows或Mac报销工具')
+    remote_call.add_argument('target', choices=['windows', 'mac'])
+    remote_call.add_argument('--input', type=Path, help='正式JSON请求文件，- 表示标准输入；省略时查询财务能力')
+    remote_call.add_argument('--timeout', type=int, help='本次等待回执的最大秒数，默认随业务运行')
+    remote_call.add_argument('--windows-receiver', action='store_true', help=argparse.SUPPRESS)
+    flow = sub.add_parser('flow', add_help=False, help='个人消费与报销流水账本')
+    flow.add_argument('rest', nargs=argparse.REMAINDER)
+    bills = sub.add_parser('bills', add_help=False, help='按账号批量导出审批单（export）或把挂单存Excel（pending），参数同finance_bill_batch')
+    bills.add_argument('rest', nargs=argparse.REMAINDER)
+    if (Path(__file__).resolve().parent/'tools/remote_update.py').is_file():
+        # 维护者设备更新工具不随公开包分发；源码中存在时才提供该子命令。
+        remote = sub.add_parser('remote-update', add_help=False, help='把工具更新到已登记的其他电脑：status、push、rollback')
+        remote.add_argument('rest', nargs=argparse.REMAINDER)
     b = sub.add_parser('batch', help='按注册专项和正式批次索引接续；默认仅状态，不需手写请求JSON')
     b.add_argument('--scenario', required=True, help='规范库已登记的profile_id；不提供默认专项')
     b.add_argument('--batch-index', required=True, type=batch_index_path, help='正式工具生成的索引绝对路径')
@@ -148,9 +198,34 @@ def main():
     m.add_argument('--execute', action='store_true')
     m.add_argument('--create-case', action='store_true')
     m.add_argument('--material-root', action='append')
-    args = ap.parse_args()
+    # REMAINDER遇到首个以短横开头的参数会先触发外层解析，先确定子命令再透传。
+    if sys.argv[1:2] == ['flow']:
+        args = ap.parse_args(['flow'])
+        args.rest = sys.argv[2:]
+    else:
+        args = ap.parse_args()
+    if args.command == 'flow':
+        from flow_ledger.cli import main as flow_main
+
+        return flow_main(args.rest)
+    if args.command == 'remote':
+        from remote_call import call_remote, read_request
+        request = read_request(args.input) if args.input else {'method': 'capabilities', 'params': {'intent': 'finance'}}
+        result, code = call_remote(ROOT / '.local' / 'remote-targets.json', args.target, request,
+                                   args.timeout, windows_receiver=args.windows_receiver,
+                                   browser_binding=({'backend': args.browser_backend,
+                                                     'tab_namespace': args.tab_namespace,
+                                                     'window_id': args.window_id}
+                                                    if any((args.browser_backend, args.tab_namespace, args.window_id))
+                                                    else None))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return code
     if getattr(args, 'native_only_isolation', False):
         os.environ['REIMBURSEMENT_NATIVE_ONLY_ISOLATION'] = '1'
+    if args.bind_live and (args.tab_namespace or args.window_id or args.browser_backend not in (None, 'edge_native_messaging')):
+        ap.error('--bind-live自动取命名空间与窗口，不再手写--tab-namespace/--window-id或选其他通道')
+    if args.bind_live and (args.command != 'call' or sys.platform != 'darwin'):
+        ap.error('--bind-live只用于Mac上的call请求')
     if args.browser_backend:
         os.environ['REIMBURSEMENT_EDGE_BACKEND'] = args.browser_backend
     if args.tab_namespace:
@@ -159,6 +234,16 @@ def main():
         os.environ['REIMBURSEMENT_EDGE_WINDOW_ID'] = args.window_id
     if args.legacy_ae_tab_proof:
         os.environ['REIMBURSEMENT_LEGACY_AE_INVENTORY_PROOF'] = '1'
+    if args.command == 'access':
+        from finance_account import run_cli
+        args.workspace = AssistantService().root
+        return run_cli(args, ap)
+    if args.command == 'bills':
+        from finance_bill_batch import main as bills_main
+        return bills_main(args.rest)
+    if args.command == 'remote-update':
+        from remote_update import main as update_main
+        return update_main(args.rest)
     if args.command == 'batch' and args.phase == 'status' and args.execute:
         ap.error('status不接受--execute；明确执行须选择run、recover或verify')
     if args.command == 'workflow':
@@ -181,97 +266,8 @@ def main():
         from setup_reimbursement_mcp import setup
         r = setup(args.check_only, with_materials=args.with_materials, material_roots=args.material_root, with_ocr=args.with_ocr)
     elif args.command == 'bridge':
-        if args.action in {'status', 'inventory', 'prepare', 'install', 'installation-result'} and not args.python and args.channel == 'stable':
-            if args.phase or args.output or args.tab_id or args.window_id or args.reason:
-                ap.error('接线入口不接受财务标签或恢复参数')
-            from bridge_service import run as bridge_action
-            r = bridge_action(args.action, args.execute, args.request_id, args.expected_registration_sha256)
-        elif sys.platform == 'win32':
-            ap.error('Windows使用bridge status/prepare/install/installation-result/inventory；财务工作页由登记流程绑定')
-        elif args.action == 'inventory':
-            if args.python: ap.error('inventory不接受--python')
-            if args.phase or args.output or args.tab_id or args.window_id or args.reason: ap.error('inventory不接受recover参数')
-            from mac_edge_bridge import inventory
-            r = inventory()
-        elif args.action in {'tab-close', 'ping'}:
-            if args.python or args.channel != 'stable': ap.error('救援操作不接受--python或非stable通道')
-            if args.phase or args.reason: ap.error('救援操作不接受--phase/--reason')
-            import mac_edge_bridge as rescue_bridge
-            if args.action == 'ping':
-                if args.tab_id or args.window_id or args.output: ap.error('ping不接受标签/输出参数')
-                r = rescue_bridge.ping()
-            else:
-                if not args.tab_id or not args.window_id: ap.error('tab-close须给--tab-id与--window-id')
-                current = rescue_bridge.status()
-                if current.get('ready') is not True: ap.error('扩展未就绪；不关标签')
-                r = rescue_bridge.close_tab(args.tab_id,
-                                            tab_id_namespace=current['tab_id_namespace'],
-                                            expected_window_id=args.window_id)
-                r = {**r, 'epoch': current['epoch']}
-        elif args.action == 'relocate-frozen':
-            if args.python or args.phase or args.reason or args.channel!='stable' or not args.tab_id or not args.window_id or not args.output:
-                ap.error('relocate-frozen须给原工作页--tab-id、--window-id及新--output回执')
-            if args.output.exists():ap.error('已有迁移回执，先读原回执和inventory，不重复迁移')
-            from mac_edge_bridge import status, inventory, relocate_finance_tab, frozen_relocation_options
-            from assistant_api import atomic_json
-            current=status()
-            observed=inventory()
-            if observed['tab_id_namespace']!=current['tab_id_namespace']:ap.error('盘点期间连接身份变化，未迁移')
-            options=frozen_relocation_options(observed,args.tab_id,args.window_id)
-            args.output.parent.mkdir(parents=True,exist_ok=True)
-            with args.output.open('x',encoding='utf-8') as intent:
-                json.dump({'state':'relocation_requested','tab_id':args.tab_id,'old_window_id':args.window_id,'epoch':current['epoch'],'selection_binding':options,'business_replayed':False},intent)
-            r=relocate_finance_tab(args.tab_id,tab_id_namespace=current['tab_id_namespace'],expected_window_id=args.window_id,**options)
-            atomic_json(args.output,r)
-        elif args.action == 'new-window':
-            if args.python or args.phase or args.tab_id or args.window_id or args.reason or args.channel!='stable':ap.error('new-window只新开固定后台财务窗口，不接页面地址或旧窗口')
-            from mac_edge_bridge import new_finance_window
-            r=new_finance_window()
-        elif args.action == 'reopen':
-            if args.python or args.channel != 'stable': ap.error('reopen不接受--python或非stable通道')
-            if args.phase or args.reason: ap.error('reopen不接受--phase/--reason')
-            import mac_edge_bridge as rescue_bridge
-            r = rescue_bridge.reopen_page(close_tab_id=args.tab_id, window_id=args.window_id)
-        elif args.action == 'update':
-            if args.python or args.channel!='stable' or args.tab_id or args.window_id or args.reason:
-                ap.error('update只接受phase和output；固定更新本项目已登记扩展')
-            from mac_bridge_update import apply,check,verify
-            phase=args.phase or 'check'
-            if phase=='check':r=check(args.installed_review)
-            elif phase=='auto' and args.output:r=apply(args.output,args.installed_review)
-            elif phase=='verify' and args.output and not args.installed_review:r=verify(args.output)
-            else:ap.error('update使用check，或auto/verify并提供output')
-        elif args.action == 'recover':
-            if args.python or args.channel != 'stable': ap.error('recover不接受--python或非stable通道')
-            if not args.output: ap.error('recover须给--output绝对回执路径')
-            from mac_bridge_recover import auto, check, sweep, verify
-            phase = args.phase or 'check'
-            if phase == 'check' and (args.tab_id or args.window_id):
-                ap.error('check不接标签/窗口参数')
-            if phase == 'auto':
-                r = auto(args.output, tab_id=args.tab_id, expected_window_id=args.window_id,
-                         reason=args.reason)
-            elif phase == 'sweep':
-                if args.tab_id or args.window_id: ap.error('sweep不接标签/窗口参数')
-                r = sweep(args.output)
-            elif phase == 'verify':
-                r = verify(args.output, tab_id=args.tab_id, expected_window_id=args.window_id)
-            else:
-                r = check(args.output)
-        else:
-            if args.phase or args.output or args.tab_id or args.window_id or args.reason: ap.error('此动作不接受recover参数')
-            from mac_bridge_setup import prepare, install, capabilities, diagnose, finalize_normal_launcher
-            if args.action in ['status','diagnose','finalize-normal-launcher']:
-                if args.python: ap.error('此动作不接受--python')
-                r = {'status':capabilities,'diagnose':diagnose,
-                     'finalize-normal-launcher':finalize_normal_launcher}[args.action](channel=args.channel)
-            else:
-                if not args.execute:
-                    r = {'ok': True, 'execute': False, 'action': args.action, 'channel': args.channel,
-                         'python': str(args.python) if args.python else None, 'system_write': False}
-                else:
-                    r = {'prepare':prepare,'install':install}[args.action](channel=args.channel,
-                        python_executable=str(args.python) if args.python else None)
+        from assistant_bridge_cli import run as run_bridge
+        r = run_bridge(args, ap)
     elif args.command == 'material-review':
         from material_review_cli import run as run_review
         r = run_review(args)
@@ -295,25 +291,28 @@ def main():
             if args.phase == 'preview' and args.execute:
                 ap.error('preview不接受execute')
             from contact_amendment_run import run_amendments
-            r = run_amendments(service,args.manifest,args.batch_index,args.sequences,
-                args.tab_id,args.expected_userid,args.execute)
+            r = reported('contacts', args.phase, args.execute, getattr(service,'root',None), lambda: run_amendments(service,args.manifest,args.batch_index,args.sequences,
+                args.tab_id,args.expected_userid,args.execute))
     elif args.command == 'materials':
         from materials_workflow import run_materials
-        r = run_materials(AssistantService(material_roots=args.material_root),
+        service = AssistantService(material_roots=args.material_root)
+        r = reported('materials', 'intake', args.execute, getattr(service,'root',None), lambda: run_materials(service,
             case_id=args.case_id, source_paths=[str(path) for path in args.source],
             output_dir=str(args.output_dir), group_strip_dirs=args.group_strip_dirs,
             execute=args.execute, create_case=args.create_case, case_profile=args.case_profile,
-            field_review=str(args.field_review) if args.field_review else None, wait_seconds=args.wait_seconds)
+            field_review=str(args.field_review) if args.field_review else None, wait_seconds=args.wait_seconds))
     elif args.command == 'workflow':
         if args.case_id:
             from registered_workflow import run_registered_workflow
-            r=run_registered_workflow(AssistantService(material_roots=args.material_root),case_id=args.case_id,phase=args.phase,execute=args.execute,
+            service=AssistantService(material_roots=args.material_root)
+            r=reported('workflow',args.phase,args.execute,getattr(service,'root',None),lambda:run_registered_workflow(service,case_id=args.case_id,phase=args.phase,execute=args.execute,
                 print_options=({'merge_pdf':args.merge_pdf,'finance_only':args.finance_only,'output_root':str(args.output_root) if args.output_root else None,'sequences':args.sequences} if args.phase=='print' else None),
-                progress=lambda event:print(json.dumps(event,ensure_ascii=False),file=sys.stderr,flush=True))
+                progress=lambda event:print(json.dumps(event,ensure_ascii=False),file=sys.stderr,flush=True)))
         else:
             from reimbursement_workflow import run_workflow
             runtime = {'node': str(args.node), 'module_root': str(args.module_root)} if args.node else None
-            r = run_workflow(AssistantService(material_roots=args.material_root),
+            service = AssistantService(material_roots=args.material_root)
+            r = reported('workflow', args.phase, args.execute, getattr(service,'root',None), lambda: run_workflow(service,
             scenario=args.scenario, batch_index=str(args.batch_index), phase=args.phase,
             sequences=args.sequences, tab_id=args.tab_id, expected_userid=args.expected_userid,
             execute=args.execute, allow_incomplete=args.allow_incomplete,
@@ -322,7 +321,7 @@ def main():
             legacy_evidence=args.legacy_readback, render_excel=args.render_excel, runtime=runtime,
             final_delivery=args.final_delivery,
             submission_authorization=str(args.submission_authorization) if args.submission_authorization else None,
-            progress=lambda event: print(json.dumps(event, ensure_ascii=False), file=sys.stderr, flush=True))
+            progress=lambda event: print(json.dumps(event, ensure_ascii=False), file=sys.stderr, flush=True)))
     elif args.command == 'batch':
         try:
             from batch_workflow import run_batch
@@ -332,15 +331,28 @@ def main():
             r = {'ok': False, 'state': 'batch_workflow_unavailable', 'error_code': 'batch_workflow_unavailable',
                  'error': '共享批次流程尚未接通；未执行财务动作', 'system_write': False}
         else:
-            r = run_batch(AssistantService(material_roots=args.material_root),
+            service = AssistantService(material_roots=args.material_root)
+            r = reported('batch', args.phase, args.execute, getattr(service,'root',None), lambda: run_batch(service,
                           scenario=args.scenario, batch_index=str(args.batch_index), phase=args.phase,
                           sequences=args.sequences, tab_id=args.tab_id,
                           expected_userid=args.expected_userid, execute=args.execute,
-                          allow_incomplete=args.allow_incomplete)
+                          allow_incomplete=args.allow_incomplete))
     else:
         # Windows PowerShell的UTF-8文件可带BOM；只在用户请求边界去除标记。
-        request = json.loads(args.input.read_text(encoding='utf-8-sig'))
-        r = dispatch_request(AssistantService(material_roots=args.material_root), request)
+        from remote_call import read_request
+        request = read_request(args.input)
+        if args.bind_live:
+            from live_bridge_binding import live_binding
+            bound = live_binding(request)
+            os.environ['REIMBURSEMENT_EDGE_BACKEND'] = bound['backend']
+            os.environ['REIMBURSEMENT_EDGE_TAB_NAMESPACE'] = bound['tab_namespace']
+            os.environ['REIMBURSEMENT_EDGE_WINDOW_ID'] = bound['window_id']
+        service = AssistantService(material_roots=args.material_root)
+        r = dispatch_request(service, request)
+        if args.wait is not None:
+            r = wait_for_job(service, request, r, args.wait)
+        if args.bind_live and isinstance(r, dict):
+            r['live_binding'] = bound
     if args.command == 'workflow' and r.get('report_path') and not args.full_output:
         # The complete immutable run report is already on disk. Avoid emitting
         # every source and native receipt twice into the caller's context/log.
@@ -348,7 +360,7 @@ def main():
                 'error','error_code','options','business_transport','case_id','filled_count','audit_passed_count','material_gap_count','partially_filled_count',
                 'held_count','counts_scope','issues','recoveries','report_path','delivery_counts',
                 'system_write_requested','approval_completed','payment_completed','pdf_exported','submitted_count','already_submitted_count','already_approved_count','already_paid_count','applicant_ready_count',
-                'elapsed_seconds','run_elapsed_seconds','within_target','performance_verified','timing_complete','performance_target_seconds','reused_completed_run','live_rechecked'}
+                'elapsed_seconds','run_elapsed_seconds','within_target','performance_verified','timing_complete','performance_target_seconds','reused_completed_run','live_rechecked','run_report','processed_count'}
         compact = {key:value for key,value in r.items() if key in keep}
         if r.get('approval'):compact['approval']={key:value for key,value in r['approval'].items()if key in keep and key!='results'}
         delivery = r.get('delivery', {})
@@ -357,6 +369,12 @@ def main():
                 ['output_directory','progress_path','readable_summary','excel','merged_pdf','manifest','csv','exported_count','held_count'] if key in delivery}
         r = compact
     print(json.dumps(r, ensure_ascii=False, indent=2))
+    report = r.get('run_report') if isinstance(r, dict) else None
+    if report and report.get('executed'):
+        # 真正办过事才按合同区分；状态查询和预览的退出码沿用原语义。
+        for line in format_lines(report):
+            print(line, file=sys.stderr, flush=True)
+        return report['exit_code']
     return 0 if r.get('ok', r.get('ready', True)) else 2
 
 
@@ -364,5 +382,9 @@ if __name__ == '__main__':
     try: raise SystemExit(main())
     except (ValueError, OSError, KeyError, TypeError, RuntimeError, sqlite3.Error) as e:
         fallback = 'ledger_database_error' if isinstance(e, sqlite3.Error) else 'runtime_failure' if isinstance(e, RuntimeError) else 'invalid_request'
-        print(json.dumps({'ok': False, 'error_code': getattr(e, 'code', fallback), 'error': str(e)}, ensure_ascii=False))
-        raise SystemExit(2)
+        report = getattr(e, 'run_report', None)
+        print(json.dumps({'ok': False, 'error_code': getattr(e, 'code', fallback), 'error': str(e),
+                          **({'run_report': report} if report else {})}, ensure_ascii=False))
+        for line in format_lines(report) if report else []:
+            print(line, file=sys.stderr, flush=True)
+        raise SystemExit(report['exit_code'] if report else 2)

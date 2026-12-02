@@ -432,4 +432,5 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    from workflow_report import reported_main
+    raise SystemExit(reported_main('tencent_attachments', 'run', main, root=Path(__file__).resolve().parents[1], execute='--check-only' not in sys.argv, next_step='查原清单和回执，工具不自动重试'))

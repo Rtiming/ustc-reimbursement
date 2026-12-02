@@ -9,7 +9,17 @@ from pathlib import Path
 import re
 import time
 
-PACKAGES = {'xianyu':'com.taobao.idlefish','alipay':'com.eg.android.AlipayGphone','wechat':'com.tencent.mm'}
+PACKAGES = {
+    'jd': 'com.jingdong.app.mall',
+    'taobao': 'com.taobao.taobao',
+    'pinduoduo': 'com.xunmeng.pinduoduo',
+    'meituan': 'com.sankuai.meituan',
+    'sf': 'com.sf.activity',
+    'wechat': 'com.tencent.mm',
+    'alipay': 'com.eg.android.AlipayGphone',
+    'xianyu': 'com.taobao.idlefish',
+}
+SHOP_PACKAGES = {PACKAGES[key] for key in ('jd', 'taobao', 'pinduoduo', 'meituan')}
 MUTATIONS = {'click','tap','text','scroll','swipe','search','back','open'}
 BLOCKED = re.compile(r'^(立即付款|确认付款|确认收货|申请退款|再次购买|去评价|发送|转账|删除|免费领)$')
 
@@ -69,14 +79,31 @@ def extract_bill(chunks):
                 refund_status='未在本页独立核验',date_source='支付宝详情的支付时间')
 
 
-def extract_fields(snapshot):
+def extract_fields(snapshot, package=None):
     chunks=list(dict.fromkeys(clean(n.get('text') or n.get('description')) for n in snapshot['nodes'] if n.get('visible') and (n.get('text') or n.get('description'))))
     text='\n'.join(chunks)
     orders=re.findall(r'订单(?:编号|号)\s*[:：]?\s*(\d{15,32})',text)
     times=re.findall(r'(20\d\d[-年]\d{1,2}[-月]\d{1,2}日?(?:[ T]\d{1,2}:\d{2}(?::\d{2})?)?)',text)
     prices=re.findall(r'[¥￥]\s*([\d,]+(?:\.\d{1,2})?)',text)
     scoped=re.findall(r'成交价\s*[¥￥]\s*([\d,]+(?:\.\d{1,2})?)',text)
-    return dict(order_ids=list(dict.fromkeys(orders)),date_candidates=list(dict.fromkeys(times)),amount_candidates=list(dict.fromkeys(prices)),order_amount_candidates=list(dict.fromkeys(scoped)),bill=extract_bill(chunks),visible_text=chunks,classification='source_candidates_not_reimbursement')
+    package = package or snapshot.get('package')
+    if package in SHOP_PACKAGES:
+        # Preserve short JD numbers and hyphenated Pinduoduo numbers, including leading zeros.
+        orders = re.findall(
+            r'(?<!商家)订单(?:编号|号码?)\s*[:：]?\s*([0-9]{6,32}(?:-[0-9]{5,32})?)(?![A-Za-z0-9_*.…-])',
+            text,
+        )
+    waybills = []
+    if package == PACKAGES['sf'] or package in SHOP_PACKAGES:
+        waybills = re.findall(
+            r'(?:运单(?:编号|号码?)|快递单号|物流单号)\s*[:：]?\s*((?:SF)?[0-9]{9,20})(?![A-Za-z0-9_*.…-])',
+            text, flags=re.IGNORECASE,
+        )
+    bill = extract_bill(chunks) if package in (None, PACKAGES['alipay']) else None
+    return dict(order_ids=list(dict.fromkeys(orders)), waybill_ids=list(dict.fromkeys(waybills)),
+                date_candidates=list(dict.fromkeys(times)), amount_candidates=list(dict.fromkeys(prices)),
+                order_amount_candidates=list(dict.fromkeys(scoped)), bill=bill, visible_text=chunks,
+                classification='source_candidates_not_reimbursement')
 
 
 class RemoteCapture:
@@ -115,7 +142,7 @@ class RemoteCapture:
     def snapshot(self,package):
         snapshot=self.command('ui.snapshot',{'package':package})
         self.save('snapshot.json',snapshot)
-        self.save('fields.json',extract_fields(snapshot))
+        self.save('fields.json',extract_fields(snapshot, package))
         return snapshot
 
     def capture(self,package):
@@ -123,7 +150,7 @@ class RemoteCapture:
         shot=self.command('ui.screenshot',{'package':package},'screen.jpg')
         source=self.output/'screen.jpg'
         self.save('capture.json',dict(package=package,image=str(source),sha256=hashlib.sha256(source.read_bytes()).hexdigest(),bytes=source.stat().st_size,snapshot=snapshot['snapshot'],remote_image_metadata=shot,financial_system_write=False))
-        return extract_fields(snapshot)
+        return extract_fields(snapshot, package)
 
 
 def remote_invoke():
@@ -143,19 +170,32 @@ def run(args,invoke=None):
     if args.action in ('open','back'):
         result=capture.command('admin.app_launch' if args.action=='open' else 'ui.back',{'package':package})
     elif args.action=='search':
-        if args.app!='alipay' or not args.value.strip():raise ValueError('search仅用于支付宝账单的明确搜索词')
+        if args.app not in ('alipay', 'jd', 'sf') or not args.value.strip():
+            raise ValueError('请在订单、账单或顺丰查快递搜索页输入搜索词')
+        if args.app == 'sf' and not re.fullmatch(r'SF[0-9]{12,15}', args.value):
+            raise ValueError('顺丰单号直查需要完整的 SF 运单号')
         snapshot=capture.snapshot(package)
         editors=[n for n in snapshot['nodes'] if n.get('visible') and n.get('enabled') and n.get('editable')]
         if len(editors)!=1:raise ValueError('当前搜索框不唯一，先进入账单搜索页')
+        if args.app == 'sf' and editors[0].get('resource') != 'ListSearchViewTextInput':
+            raise ValueError('请从顺丰底栏“查快递”进入运单号查询')
+        if args.app == 'jd' and clean(editors[0].get('text')) != (args.previous_query or '输入商品名称/订单编号'):
+            raise ValueError('当前输入框与京东订单搜索页上次查询词不一致')
         if not editors[0].get('focused'):
             capture.command('ui.tap',{'package':package,'snapshot':snapshot['snapshot'],'node':editors[0]['id']})
             snapshot=capture.snapshot(package)
             editors=[n for n in snapshot['nodes'] if n.get('visible') and n.get('enabled') and n.get('editable')]
             if len(editors)!=1:raise ValueError('搜索框已变化')
+            if args.app == 'sf' and editors[0].get('resource') != 'ListSearchViewTextInput':
+                raise ValueError('顺丰运单查询框已变化')
         capture.command('ui.text',{'package':package,'snapshot':snapshot['snapshot'],'node':editors[0]['id'],'text':args.value})
         snapshot=capture.snapshot(package)
         editors=[n for n in snapshot['nodes'] if n.get('visible') and n.get('enabled') and n.get('editable') and n.get('focused')]
         if len(editors)!=1:raise ValueError('输入焦点已变化，不提交搜索')
+        if args.app in ('jd', 'sf') and clean(editors[0].get('text')) != args.value:
+            raise ValueError('搜索词回读不一致')
+        if args.app == 'sf' and editors[0].get('resource') != 'ListSearchViewTextInput':
+            raise ValueError('顺丰运单查询框已变化')
         result=capture.command('ui.editor_action',{'package':package,'snapshot':snapshot['snapshot'],'node':editors[0]['id'],'action':'SEARCH'})
     else:
         snapshot=capture.snapshot(package)
@@ -180,6 +220,7 @@ def main():
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--text');parser.add_argument('--description');parser.add_argument('--resource')
     parser.add_argument('--value',default='');parser.add_argument('--direction',choices=['forward','backward','up','down','left','right'],default='forward')
+    parser.add_argument('--previous-query', help='京东订单搜索框内已经显示的上次查询词')
     parser.add_argument('--occurrence',type=int);parser.add_argument('--execute',action='store_true')
     args=parser.parse_args()
     try:

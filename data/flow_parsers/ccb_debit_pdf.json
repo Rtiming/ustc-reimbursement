@@ -1,0 +1,88 @@
+{
+  "verification_status": "real_verified",
+  "verified_evidence": "2026-12-01只读复核3份已登记原件，SHA-256与登记一致，重新解析共2144行（含重叠来源），各份笔数均与原登记一致。",
+  "schema": "flow-parser-profile.v1",
+  "format": "pdf_table",
+  "name": "ccb_debit_pdf",
+  "version": "2",
+  "channel": "银行直付",
+  "kind": "账单导出",
+  "institution": "CCB",
+  "institution_name": "建设银行",
+  "account_kind": "借记卡",
+  "account_regex": "卡号/账号:\\s*(\\d{8,})",
+  "detect": {
+    "any_line_contains": [
+      "中国建设银行个人活期账户全部交易明细",
+      "中国建设银行个人活期账户"
+    ]
+  },
+  "header_min_hits": 4,
+  "columns": {
+    "_seq": [
+      "序号"
+    ],
+    "description": [
+      "摘要"
+    ],
+    "occurred_at": [
+      "交易日期"
+    ],
+    "amount": [
+      "交易金额"
+    ],
+    "balance_after": [
+      "账户余额"
+    ],
+    "note": [
+      "交易地点/附言"
+    ],
+    "counterparty": [
+      "对方账号与户名"
+    ]
+  },
+  "column_starts": {
+    "_seq": 0,
+    "description": 50,
+    "occurred_at": 105,
+    "amount": 150,
+    "balance_after": 220,
+    "note": 300,
+    "counterparty": 440
+  },
+  "row_start": "^\\d+$",
+  "continuation": "nearest",
+  "split_counterparty_account": true,
+  "stop_markers": [
+    "生成时间",
+    "温馨提示"
+  ],
+  "kind_rules": [
+    {
+      "field": "description",
+      "contains": "退",
+      "kind": "退款"
+    },
+    {
+      "field": "description",
+      "contains": "利息",
+      "kind": "利息"
+    },
+    {
+      "field": "description",
+      "contains": "转账",
+      "kind": "转账"
+    },
+    {
+      "field": "description",
+      "contains": "汇",
+      "kind": "转账"
+    }
+  ],
+  "time_basis": "记账日",
+  "note": "建设银行手机银行“流水打印—活期明细”发到邮箱的PDF。交易日期为YYYYMMDD，对方账号与户名写在一格。",
+  "totals_regex": {
+    "支出": "总支出：([\\d,\\.]+)",
+    "收入": "总收入：([\\d,\\.]+)"
+  }
+}

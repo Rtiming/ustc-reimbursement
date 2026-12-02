@@ -20,3 +20,12 @@
 经费查询可用remuneration-funding-search，query为明确查询词。常用列表无本项时，经remuneration-funding-other-open查看原生常用他人项目；把当前唯一匹配的项目code、owner_name和来源登记到本案funding，再remuneration-funding-other-select回填。原生回填可能异步展开为多位负责人，应等待联动后按完整姓名匹配，不把回填更新当作项目丢失。remuneration-funding-other-add记录原添加意图；独立清单核对项目、名称、负责人后ack-write，随后经原funding阶段保存。历史卡号仅作查找候选，不能替代当前原生核对。
 
 当前模式为system_mode=remuneration，创建来源按SHA绑定；普通stage仅开放basic和funding，其他环节使用上述薪酬入口，避免重复支付。短信验证仍由本人完成。
+
+## 2026-11-30 实测补充：会话“当前单据”与新单开批
+
+- 学校按服务器会话的“当前单据”（`0-g0Serialno`）挂接“添加”的人员，客户端传值无效；会话当前单据随最近办理的任何单据（报销单、薪酬单）变化。实测：会话指向打车草稿时，新薪酬单的添加写进了该打车草稿；指向已建薪酬草稿时写进那张草稿。只有新登录会话（当前单据为空）时，新单添加才进入新批次并能读回。
+- 工具防护：新单首人添加前，页面上下文已有其他当前单据即以`REMUNERATION_API_SESSION_BOUND_TO_OTHER_BILL`停止；每次添加核对学校回报的批内人数（`REMUNERATION_API_BATCH_COUNT_MISMATCH`），并须在本单清单读回该人才登记saved。新薪酬单前先用`access(action="fresh-session")`自动退出重登，取得空会话后先建薪酬单，再办其他单据；不需等其他薪酬草稿提交。2026-11-30一张12人薪酬单即按此在新会话中逐人添加、建单，未影响其他草稿。
+- 每次“添加”的原始响应保存在`native_responses`。
+- 已建草稿中核定人员金额被误改时，`remuneration-lookup-person/add-person`带`repair:true`仅把该人恢复为核定额；其余人员逐项核对，允许学校整批重编批号/序号。
+- 学校接受添加但本单独立清单中没有该人时，可按`accepted_add_not_in_independent_list`登记not_applied，但须另查是否挂到会话当前单据（本次即在打车草稿上发现并撤回重建）。
+- 提交选项保存回执因标签定位失败而未知时，`submission inspect`带原`job_id`会先只读恢复原marker（不重跑），ACK据此核对。

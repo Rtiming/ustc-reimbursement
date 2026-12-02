@@ -17,5 +17,14 @@
       "t.jump_web"
     ],
     "tablenames": "@{ybx_query_pc_package.wfp_query_bx_tks_v1:#61-serialno#;#61-xtype#;#0-userinfo.userid#;#61-xtype_order#}@ t"
-  }
+  },
+  "normalizers": {},
+  "history": [
+    {
+      "kind": "migration",
+      "date": "2026-11-29",
+      "baseline": "802aad0",
+      "conclusion": "沿用已固定的SHA及指纹口径，新增规范化声明和换版历史"
+    }
+  ]
 }

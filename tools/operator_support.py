@@ -9,7 +9,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from audit_materials import audit
-from validate_config import load, load_basic, load_funding
+from validate_config import STAGE_INPUTS, load, load_stage
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = ROOT / 'data/operator_default.json'
@@ -55,7 +55,8 @@ def claim_hold_blocks(request,case):
 
 
 def check(path, hashes=False, validation_stage=None, rules_path=None):
-    if validation_stage not in [None, 'basic', 'categories', 'funding', 'expenses', 'payments', 'notes', 'pre-review']: raise ValueError('未知分阶段校验')
+    if validation_stage is not None and validation_stage not in STAGE_INPUTS:
+        raise ValueError('未知分阶段校验')
     b, paths = bundle(path)
     errors = []
     records = {}
@@ -80,7 +81,10 @@ def check(path, hashes=False, validation_stage=None, rules_path=None):
     phase = 'existing_claim' if serial else 'before_creation'
     if serial:
         try:
-            (load_basic if validation_stage == 'basic' else load_funding if validation_stage == 'funding' else load)(paths['form'])
+            if validation_stage is None:
+                load(paths['form'])
+            else:
+                load_stage(paths['form'], validation_stage)
         except (ValueError, KeyError, TypeError, OSError) as exc:
             errors.append({'field': 'form', 'error': str(exc)})
     else:
@@ -117,7 +121,7 @@ def check(path, hashes=False, validation_stage=None, rules_path=None):
             funding_context(manifest,c)
         except (OSError,ValueError,KeyError,TypeError)as exc:
             errors.append({'field':'invoices.native_domestic_allowance_source','error':str(exc)})
-    source_count=len(native_receipts)if manifest.get('manual_nonvat_selection')else len(manifest.get('selected_invoices',[]))if manifest.get('native_selection')and not manifest.get('selection_requires_review')else len(rows)
+    source_count=(len(manifest.get('selected_invoices',[]))if manifest.get('native_selection')else len(native_receipts))if manifest.get('manual_nonvat_selection')else len(manifest.get('selected_invoices',[]))if manifest.get('native_selection')and not manifest.get('selection_requires_review')else len(rows)
     if count is not None and count != source_count:
         errors.append({'field': 'form.expected_invoice_count', 'error': '原件数量不一致'})
     verified = 0

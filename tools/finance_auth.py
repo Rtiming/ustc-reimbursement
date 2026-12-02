@@ -1,0 +1,178 @@
+"""本案授权后的密码库消费者；密码只在子进程环境、受保护管道和浏览器内存。"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+from windows_edge_bridge import ROOT,atomic_private
+from finance_auth_transport import mac_mode,bridge_status,transport_ready,memory_call
+from windows_auth_protocol import validate
+
+
+def configuration(case_id=None):
+    from finance_account import credentials, raw_case_account, read_configuration
+    workspace=Path(os.environ.get('REIMBURSEMENT_ACCOUNT_WORKSPACE',ROOT))
+    if case_id == 'session-hygiene':
+        case_id = None  # 本机维护仅能使用默认登记账号，调用前已核对目标账号。
+    account=raw_case_account(workspace,case_id) if case_id and 'accounts' in read_configuration(workspace) else None
+    return credentials(workspace,account.account_id if account and account.modern else None)
+
+def context(case_id,request_id,tab_id):
+    if (not isinstance(case_id,str) or not re.fullmatch(r'[a-z][a-z0-9_-]{1,63}',case_id) or
+        not isinstance(request_id,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,95}',request_id) or
+        not isinstance(tab_id,str) or not re.fullmatch(r'[0-9]+',tab_id)):
+        raise ValueError('invalid_auth_context')
+    value={'schema':'ustc-windows-credential-use-v1','case_id':case_id,'request_id':request_id,'tab_id':tab_id,
+           'authorized':True,'system_write':False,'credential_values_persisted':False,'login_verified':False}
+    if mac_mode():
+        from finance_backend import transport_identity
+        value.update(schema='ustc-mac-credential-use-v1',browser_transport=transport_identity())
+    return value
+
+
+def preflight_stop(observation):
+    state = observation.get('state')
+    if state in {'login_controls_not_ready','challenge_required','login_error','wrong_login_page','wrong_login_service','owner_interaction_required'}:
+        return state
+    return 'owner_interaction_required'
+
+
+def use_credentials(case_id,request_id,tab_id,output):
+    """仅在调用者已确认会话缺失时调用；同一取用意图不再次调用密码库。"""
+    from finance_access import snapshot
+    from edge_runtime import browser_lock
+    base=context(case_id,request_id,tab_id)
+    output=Path(output)
+    with browser_lock():
+        observed=snapshot(tab_id)
+    if observed['state'] in ['ready','finance_home']:
+        return {**base,'state':'session_reused','login_submitted':False,'credential_accessed':False}
+    if observed['state']!='login_required':
+        return {**base,'state':preflight_stop(observed),'login_submitted':False,'credential_accessed':False}
+    if output.exists():
+        prior=json.loads(output.read_text(encoding='utf-8'))
+        if any(prior.get(key)!=base.get(key) for key in ['case_id','request_id','tab_id','browser_transport']): raise ValueError('auth_intent_mismatch')
+        return {**prior,'reused_existing_auth_intent':True}
+    bridge=bridge_status()
+    if not transport_ready(bridge):
+        return {**base,'state':'secure_auth_transport_unavailable','login_submitted':False,'credential_accessed':False}
+    if bridge.get('active_request_id'):
+        return {**base,'state':'bridge_busy','login_submitted':False,'credential_accessed':False}
+    conf,digest=configuration(case_id)
+    base.update(phase='credential_use_intent',config_sha256=digest,login_submitted=None)
+    atomic_private(output,base,exclusive=True)
+    from credential_provider import invocation
+    try:credential_command,environment=invocation(conf)
+    except ValueError:
+        result={**base,'phase':'not_dispatched','state':'credential_tool_unavailable','login_submitted':False,'credential_accessed':False}
+        atomic_private(output,result);return result
+    consumer=[sys.executable,str(Path(__file__).resolve()),'consume','--case-id',case_id,'--request-id',request_id,
+              '--tab-id',tab_id,'--output',str(output.resolve())]
+    request={'bindings':{name:{'reference':conf['credential_reference'],'field':field} for name,field in
+                         [('FINANCE_CAS_USERNAME','username'),('FINANCE_CAS_PASSWORD','password')]},
+             'argv':consumer,'timeout':35}
+    try:
+        # 输入只有凭据引用与固定argv；输出原文不进入日志或回执。
+        completed=subprocess.run(credential_command,input=json.dumps(request),
+                                 text=True,encoding='utf-8',capture_output=True,env=environment,timeout=45)
+        wrapped=json.loads(completed.stdout)
+        tool_ok=completed.returncode==0 and isinstance(wrapped,dict) and wrapped.get('ok') is True
+    except (OSError,ValueError,subprocess.SubprocessError):
+        tool_ok=False
+    result=json.loads(output.read_text(encoding='utf-8'))
+    if result.get('phase')=='credential_use_intent':
+        result.update(phase='credential_use_unconfirmed',state='credential_consumer_unavailable' if tool_ok else 'credential_use_failed',login_submitted=None)
+        atomic_private(output,result)
+    return result
+
+
+def consume(case_id,request_id,tab_id,output):
+    """由credential_use启动；所有异常只输出固定状态，不打印异常文本。"""
+    base=context(case_id,request_id,tab_id);output=Path(output)
+    prior=json.loads(output.read_text(encoding='utf-8'))
+    if prior.get('phase')!='credential_use_intent' or any(prior.get(k)!=base.get(k) for k in ['case_id','request_id','tab_id','authorized','browser_transport']):
+        raise ValueError('auth_intent_mismatch')
+    conf,digest=configuration(case_id)
+    if digest!=prior.get('config_sha256'): raise ValueError('credential_configuration_changed')
+    claim=output.with_suffix(output.suffix+'.claim')
+    atomic_private(claim,{'case_id':case_id,'request_id':request_id,'tab_id':tab_id,'consumer_pid':os.getpid()},exclusive=True)
+    username=os.environ.pop('FINANCE_CAS_USERNAME','')
+    password=os.environ.pop('FINANCE_CAS_PASSWORD','')
+    packet={'schema':'ustc-cas-memory-login-v1','case_id':case_id,'request_id':request_id,'tab_id':tab_id,
+            'expected_username':conf['username'],'username':username,'password':password,'authorized':True,'expires_at':time.time()+15}
+    result={**prior,'phase':'consumer_started','credential_accessed':True}
+    atomic_private(output,result)
+    try:
+        packet=validate(packet)
+        from edge_runtime import browser_lock
+        from finance_access import snapshot
+        with browser_lock():
+            observed=snapshot(tab_id)
+            if observed['state'] in ['ready','finance_home']:
+                value={'ok':True,'state':'session_reused','login_submitted':False,'system_write':False}
+            elif observed['state']!='login_required':
+                value={'ok':False,'state':preflight_stop(observed),'login_submitted':False,'system_write':False}
+            else:
+                bridge=bridge_status()
+                if not transport_ready(bridge) or bridge.get('active_request_id'):
+                    raise ValueError('secure_auth_transport_unavailable')
+                if mac_mode():
+                    from finance_backend import mac_target
+                    packet.update(expected_epoch=bridge['epoch'],expected_window_id=mac_target()['expected_window_id'])
+                    packet=validate(packet)
+                result['phase']='memory_dispatch_intent';atomic_private(output,result)
+                packet['expires_at']=time.time()+15
+                value=memory_call(bridge,packet)
+        # Native主机已白名单化结果；消费者再次只接受固定标量字段。
+        allowed={'login_submitted','challenge_required','login_error','wrong_login_page','wrong_login_service','identity_mismatch',
+                 'login_controls_not_ready','credential_required','native_error','auth_result_unknown','auth_original_intent_retained',
+                 'auth_intent_mismatch','auth_transport_failed','invalid_auth_request','session_reused','owner_interaction_required','bridge_busy','auth_request_expired'}
+        state=value.get('state') if isinstance(value,dict) else None
+        if state not in allowed: raise ValueError('invalid_auth_response')
+        result.update(phase='consumer_completed',state=state,login_submitted=value.get('login_submitted') if type(value.get('login_submitted')) in (bool,type(None)) else None)
+    except Exception:
+        result.update(phase='consumer_stopped',state='auth_result_unknown' if result['phase']=='memory_dispatch_intent' else 'auth_preflight_failed',
+                      login_submitted=None if result['phase']=='memory_dispatch_intent' else False)
+    finally:
+        packet.clear();username=password=''
+    atomic_private(output,result)
+    return result
+
+
+def verify_reference(case_id):
+    if not isinstance(case_id,str) or not re.fullmatch(r'[a-z][a-z0-9_-]{1,63}',case_id):
+        raise ValueError('invalid_auth_context')
+    conf,_=configuration(case_id)
+    username=os.environ.pop('FINANCE_CAS_USERNAME','');password=os.environ.pop('FINANCE_CAS_PASSWORD','')
+    try:
+        return {'ok':bool(username and password and username==conf['username']), 'case_id':case_id,
+                'username_present':bool(username),'password_present':bool(password),
+                'matches_configured_username':username==conf['username'], 'system_write':False,
+                'login_submitted':False,'credential_values_returned':False}
+    finally: username=password=''
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action',choices=['consume','verify-reference'])
+    parser.add_argument('--case-id',required=True);parser.add_argument('--request-id')
+    parser.add_argument('--tab-id');parser.add_argument('--output',type=Path)
+    args=parser.parse_args()
+    try:
+        if args.action=='verify-reference':
+            if args.request_id or args.tab_id or args.output:raise ValueError('invalid_auth_context')
+            result=verify_reference(args.case_id)
+        else:
+            if os.name!='nt' and not mac_mode():raise ValueError('native_backend_required')
+            result=consume(args.case_id,args.request_id,args.tab_id,args.output)
+    except Exception: result={'ok':False,'state':'auth_consumer_stopped','login_submitted':None,'system_write':False}
+    print(json.dumps(result,ensure_ascii=True))
+    return 0 if result.get('ok') is True or result.get('state') in ['login_submitted','session_reused'] else 2
+
+
+if __name__=='__main__': raise SystemExit(main())

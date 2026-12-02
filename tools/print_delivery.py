@@ -12,6 +12,7 @@ import uuid
 from assistant_api import APIError, read_json
 from finance_pdf_export import _no_existing
 from material_intake import reject_links
+from workflow_report import explain_row
 
 
 def fingerprint(value):
@@ -43,6 +44,8 @@ def deliver(rows, output_root, *, merge_pdf, finance_only):
     entries = [{k: row.get(k) for k in ('case_id', 'serial', 'summary', 'status',
                'pdf', 'pdf_sha256', 'issue')} for row in rows]
     successful = [r for r in entries if r['pdf']]
+    # 财务已处理的单不该打印，不算缺件。
+    expected = [r for r in entries if r['status'] != 'processed_not_printed']
     if len({r['serial'] for r in entries}) != len(entries):
         raise APIError('print_duplicate_serial', '交付清单单号重复')
     for row in successful:
@@ -85,7 +88,7 @@ def deliver(rows, output_root, *, merge_pdf, finance_only):
         finally:
             document.close()
         name = ('正式报销单_仅财务信息' if finance_only else '正式报销单_含附件')
-        if len(successful) != len(entries):
+        if len(successful) != len(expected):
             name += '_部分完成'
         name += '.pdf'
         merged = str(directory / name)
@@ -93,17 +96,20 @@ def deliver(rows, output_root, *, merge_pdf, finance_only):
         artifacts.append({'name': name, 'sha256': hashlib.sha256(raw).hexdigest()})
     table = io.StringIO(newline='')
     writer = csv.writer(table)
-    writer.writerow(['单号', '摘要', '结果', '文件', '问题'])
-    for row in entries:
+    writer.writerow(['单号', '摘要', '结果', '文件', '问题', '环节', '下一步'])
+    for row, source in zip(entries, rows):
+        explained = explain_row(source) or {}
         # 防止摘要被表格程序当成公式，单号保持文本。
         writer.writerow([("'" + str(row[k])) if str(row.get(k) or '').startswith(('=', '+', '-', '@'))
-                         else row.get(k) or '' for k in ('serial', 'summary', 'status', 'pdf', 'issue')])
+                         else row.get(k) or '' for k in ('serial', 'summary', 'status', 'pdf', 'issue')]
+                        + [explained.get('stage', ''), explained.get('next_step', '')])
     raw = table.getvalue().encode('utf-8-sig')
     publish(directory / '打印清单.csv', raw)
     artifacts.append({'name': '打印清单.csv', 'sha256': hashlib.sha256(raw).hexdigest()})
     result = {'binding': binding, 'artifacts': artifacts, 'merged_pdf': merged,
               'individual_pdfs': [r['pdf'] for r in successful], 'bookmarks': toc,
-              'exported_count': len(successful), 'held_count': len(entries) - len(successful),
-              'complete': len(successful) == len(entries), 'receipt': str(receipt)}
+              'exported_count': len(successful), 'held_count': len(expected) - len(successful),
+              'processed_count': len(entries) - len(expected),
+              'complete': len(successful) == len(expected), 'receipt': str(receipt)}
     publish(receipt, json.dumps(result, ensure_ascii=False, indent=2).encode())
     return result

@@ -2,10 +2,10 @@
 async function reimbursementRetryApi(c) {
   const requests=[],h=createReimbursementHttp(c.expected_userid,{prefix:'RETRY_API',requests,timeout:15000,
     allowed:['definition','button','invoiceOcr']}),canonical=ReimbursementNativeForm.canonical;
-  const hash=async s=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)))].map(n=>n.toString(16).padStart(2,'0')).join('');
+  const hash=ReimbursementPageContract.sha256;
   const same=(a,b)=>JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
   const contract=c.retry_contract.grids[c.grid];
-  if (!contract||!['inspect','refresh','cleanup','reidentify','confirm'].includes(c.action))throw Error('RETRY_API_ACTION');
+  if (!contract||!['inspect','refresh','cleanup','reidentify','release','confirm'].includes(c.action))throw Error('RETRY_API_ACTION');
   if (await hash(String(window.$.Q.loadMultiRows))!==c.retry_contract.multirows_decoder_sha256)throw Error('RETRY_API_MULTIROWS_CONTRACT');
   async function inspect() {
     const d=await h.post('loadDefinition.action?type=W',{winno:contract.winno,projid:'WF_YBX'});
@@ -32,6 +32,7 @@ async function reimbursementRetryApi(c) {
       business_transport:'native_http',complete:true,scopeComplete:true,projid:'WF_YBX',identity:{userid:c.expected_userid},
       observed_at:new Date().toISOString(),page_context_modified:false,display_evidence:false,
       grid,grids,buttonDefinitions:[buttons[0]],definitionCaptureComplete:true,definition_sha256:contract.definition_sha256,native_ocr_contract_verified:ocrContractVerified,
+      ...(c.grid==='53'?{release_page:reimbursementReleasePage()}:{}),
       system_write:false,selection_write:false,requests:[...requests,...inventory.requests]};
   }
   const observed=await inspect();
@@ -44,21 +45,36 @@ async function reimbursementRetryApi(c) {
   if(!registry){registry=Object.create(null);Object.defineProperty(window,registryKey,{value:registry,configurable:true});}
   if(c.action==='refresh')return {...observed,action:'refresh',case_id:c.case_id,request_id:c.request_id,
     marker:{plan_digest:c.plan_digest,phase:'refresh_http_received'},requires_independent_readback:true};
-  if(!['cleanup','reidentify'].includes(p.action)||p.action==='reidentify'&&(c.grid!=='113'||p.targets?.length!==1)||!p.targets?.length||p.targets.length>20||new Set(p.targets.map(t=>t.native_value)).size!==p.targets.length)throw Error('RETRY_API_CLEANUP_ONLY');
+  if(!['cleanup','reidentify','release'].includes(p.action)||c.action!=='confirm'&&c.action!==p.action||p.action==='release'&&c.grid!=='53'||p.action==='reidentify'&&(c.grid!=='113'||p.targets?.length!==1)||!p.targets?.length||p.targets.length>20||new Set(p.targets.map(t=>t.native_value)).size!==p.targets.length)throw Error('RETRY_API_CLEANUP_ONLY');
   const field=(r,k)=>r['t.'+k]??r[k]??'';
+  function releaseGuard(page) {
+    const expires=Date.parse(p.authorization_expires_at_utc), targets=new Set(p.targets.map(t=>t.native_value));
+    if(!p.request.pool_release_authorization||!Number.isFinite(expires)||Date.now()>=expires)throw Error('RETRY_API_RELEASE_AUTHORIZATION');
+    if(page.clear!==true||!Array.isArray(page.selected_guids)||page.selected_guids.some(guid=>!targets.has(guid)))throw Error('RETRY_API_RELEASE_PAGE_CONTEXT');
+  }
+  if(p.action==='release'){
+    releaseGuard(observed.release_page);
+    for(const g of observed.grids){
+      const key=g.funcno==='53'?'tk_guid':'tk_filecode';
+      const entries=await Promise.all(g.rows.map(async row=>[field(row,key),await hash(JSON.stringify(canonical(row)))]));
+      if(new Set(entries.map(([id])=>id)).size!==entries.length||!same(Object.fromEntries(entries),p.release_baseline?.[g.funcno]))throw Error('RETRY_API_RELEASE_INVENTORY_CHANGED');
+    }
+  }
   for(const t of p.targets){
     if(!/^[a-fA-F0-9]{32}$/.test(t.native_value)||t.native_key!==(c.grid==='53'?'tk_guid':'filesequcode'))throw Error('RETRY_API_TARGET');
     const rows=observed.grid.rows.filter(r=>field(r,t.native_key)===t.native_value);
     if(rows.length!==1||!same(rows[0],t.native_row))throw Error('RETRY_API_TARGET_CHANGED');
-    if(c.grid==='53'&&(!['ERROR','ABNORMAL','FAILED','INVALID','EXCEPTION'].includes(field(rows[0],'tk_mod_flag'))||field(rows[0],'serial_no')||!['','N','0'].includes(String(field(rows[0],'PC_Has_chosen')))))throw Error('RETRY_API_PROTECTED_INVOICE');
+    if(p.action==='release'&&(field(rows[0],'tk_mod_flag')!=='NORMAL'||field(rows[0],'auth_rst_desc')!=='正常(已认证)'||
+      field(rows[0],'serial_no')||!['','N','0'].includes(String(field(rows[0],'PC_Has_chosen')))))throw Error('RETRY_API_PROTECTED_RELEASE');
+    if(c.grid==='53'&&p.action!=='release'&&(!['ERROR','ABNORMAL','FAILED','INVALID','EXCEPTION'].includes(field(rows[0],'tk_mod_flag'))||field(rows[0],'serial_no')||!['','N','0'].includes(String(field(rows[0],'PC_Has_chosen')))))throw Error('RETRY_API_PROTECTED_INVOICE');
     if(c.grid==='113'&&(field(rows[0],'show_filename')!==(t.native_filename||t.source_sha256+'.pdf')||p.action==='cleanup'&&!String(field(rows[0],'show_err_msg')).trim()))throw Error('RETRY_API_PROTECTED_RECOGNITION');
   }
   const ids=observed.grid.rows.map(r=>field(r,c.grid==='53'?'tk_guid':'filesequcode'));
   const planned=[...p.protected_native_ids,...p.targets.map(t=>t.native_value)];
   if(ids.length!==planned.length||!same([...ids].sort(),[...planned].sort()))throw Error('RETRY_API_SCOPE_CHANGED');
-  if(c.action==='cleanup'||c.action==='reidentify'){
+  if(['cleanup','reidentify','release'].includes(c.action)){
     if(Object.hasOwn(registry,c.plan_digest))throw Error('RETRY_API_ORIGINAL_INTENT');
-    const marker={case_id:c.case_id,userid:c.expected_userid,plan_digest:c.plan_digest,phase:'awaiting_http_confirmation',targets:p.targets.map(t=>t.native_value)};
+    const marker={case_id:c.case_id,userid:c.expected_userid,plan_digest:c.plan_digest,phase:'awaiting_http_confirmation',...(p.action==='release'?{action:'release'}:{}),targets:p.targets.map(t=>t.native_value)};
     registry[c.plan_digest]=marker;
     if(p.action==='reidentify'){
       for(const [name,expected]of Object.entries(c.retry_contract.ocr_callbacks)){
@@ -110,6 +126,7 @@ async function reimbursementRetryApi(c) {
   }
   const button=contract.cleanup_button;
   const cmd=ReimbursementNativeProtocol.command(button.check_func,button.procs,context,{});
+  if(p.action==='release')releaseGuard(reimbursementReleasePage());
   marker.phase='confirm_http_requested';h.guard();
   const raw=await h.post('commonUpdate_responseButtonEvent.action',{cmd,projid:'WF_YBX',userContext:JSON.stringify(context),async:false},'text');
   const response=ReimbursementNativeProtocol.response(raw,[]);

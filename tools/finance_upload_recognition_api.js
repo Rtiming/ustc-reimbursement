@@ -2,7 +2,7 @@
 async function reimbursementUploadRecognition(c) {
   if(c.recognition_protocol==='native_guarded_ocr_v1')return reimbursementRecognizeSavedUpload(c,false);
   const requests=[], h=createReimbursementHttp(c.expected_userid,{prefix:'UPLOAD_RECOGNITION',requests,timeout:120000,allowed:['invoiceOcr']});
-  const hash=async value=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)))].map(n=>n.toString(16).padStart(2,'0')).join('');
+  const hash=ReimbursementPageContract.sha256;
   for(const [name,expected] of Object.entries(c.contract.callbacks)) {
     const value=name==='callInterface'?window.jQuery.I?.callInterface:window[name];
     if(typeof value!=='function'||await hash(String(value))!==expected)throw Error('UPLOAD_RECOGNITION_CALLBACK_CHANGED');
@@ -53,7 +53,7 @@ async function reimbursementRecognizeSavedUpload(c,recovering) {
     targets:[{native_key:'filesequcode',native_value:f.filecode,native_row:found[0],native_filename:f.name,source_sha256:f.sha256}],
     protected_native_ids:inventory.grid.rows.filter(r=>r['t.filesequcode']!==f.filecode).map(r=>r['t.filesequcode'])};
   const encoded=JSON.stringify(ReimbursementNativeForm.canonical({plan,original_input_sha256:c.original_input_sha256,prior_timeout:c.failed_receipts?.find(x=>x.filecode===f.filecode)}));
-  const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(encoded)))].map(x=>x.toString(16).padStart(2,'0')).join('');
+  const digest=await ReimbursementPageContract.sha256(encoded);
   const args={...c,grid:'113',plan,plan_digest:digest};
   const guarded=await reimbursementRetryApi({...args,action:'reidentify'});
   if(!guarded.requires_confirmation||!['pass','success','judge'].includes(guarded.marker?.native_guard))throw Error('UPLOAD_RECOVERY_NATIVE_GUARD');

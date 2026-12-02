@@ -315,4 +315,6 @@ def main():
     return 0
 
 
-if __name__=='__main__':raise SystemExit(main())
+if __name__ == '__main__':
+    from workflow_report import reported_main
+    raise SystemExit(reported_main('upload_batch', 'run', main, root=Path(__file__).resolve().parents[1], execute=True, next_step='沿原回执恢复，不重传'))

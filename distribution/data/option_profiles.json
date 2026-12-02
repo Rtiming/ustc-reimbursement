@@ -1,0 +1,5 @@
+{
+  "schema": "ustc-option-profiles-v1",
+  "description": "公开版不预置任何报销选项默认值；按本案form.options或经办人明确确认填写，避免继承他人决定。",
+  "profiles": []
+}

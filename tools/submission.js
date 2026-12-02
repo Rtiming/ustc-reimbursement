@@ -233,7 +233,7 @@
     if(d.pre_check!==false||d.call_proc!==true||d.post_check!==true||d.wf_trans||d.wf_state||d.sign_enabled!==false||d.wfsignenabled!==false||JSON.stringify(d.procs)!==JSON.stringify(['`$6b37df0ed70c35116868a16c5af5f5f1:#105-t.basetable_key#'])||d.acts!=='1==1:WF(#C-wf_inst.wf_name#, #C-wf_inst.node_id#, #C-wf_inst.project_id#, #C-wf_inst_user.collab_ord#)'||norm(d.beforeclick)!=='function(op){before_dsp_approval();}'||norm(d.afterclick)!=='function(op){after_dsp_approval();}')throw Error('申请人打开流程的原生定义变化');
     for(const [name,expected] of [['before_dsp_approval','eb1da995b0b7ff3ebb24316eda9c7c16cea3ed4307efd197596c8674e1c817a0'],['after_dsp_approval','a470bd3491cdd50944752dfadcfdfb413cd8ecc4a61e01ea567e4caa758472d3']]){
       const value=Object.getOwnPropertyDescriptor(root,name)?.value;if(typeof value!=='function')throw Error('原生打开回调缺失');
-      const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(String(value))),sha=[...new Uint8Array(bytes)].map(x=>x.toString(16).padStart(2,'0')).join('');
+      const sha=await ReimbursementPageContract.sha256(String(value));
       if(sha!==expected)throw Error('原生打开回调变化，先核对新定义');
     }
     const buttons=[...document.getElementById(hit.id).querySelectorAll('button')].filter(e=>visible(e)&&!e.disabled&&e.getAttribute('guid')===guid&&e.getAttribute('btnname')==='审批');

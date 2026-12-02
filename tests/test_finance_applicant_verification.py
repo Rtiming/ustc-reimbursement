@@ -39,4 +39,13 @@ class ApplicantVerificationTests(unittest.TestCase):
                 if mutate=='sha':self.authority.write_text('{}')
                 with self.assertRaises(ValueError):command(self.s,r,self.folder)
 
+    def test_reject_sms_handoff_accepted_and_scoped(self):
+        rauth={'schema':'ustc-applicant-reject-authority-v1','user_text':'退回修改','expected_userid':'TEST001','approval_opinion':'拒绝','applicant_reject_authorized':True,'reject_reason':'退回修改','preserve_sms_verification':True,'create_new_claims':False,'entries':[{'case_id':'verify_fixture','serial':'123','current_amount':'10.00'}]}
+        rpath=self.root/'reject_sms_auth.json';atomic_json(rpath,rauth)
+        rplan={**self.plan,'approval_opinion':'拒绝','applicant_agreement_authorized':False,'applicant_reject_authorized':True,'reject_reason':'退回修改'}
+        rdir=self.root/'reject_sms_job';rdir.mkdir()
+        req={'case_id':'verify_fixture','request_id':'reject-sms','execute':True,'operation':'access','parameters':{'action':'applicant-verification-open','tab_id':'99','plan':rplan,'authority':ref(rpath)}}
+        command(self.s,req,rdir)
+        self.assertEqual(read_json(rdir/'verification-input.json')['config']['approval_opinion'],'拒绝')
+
 if __name__=='__main__':unittest.main()

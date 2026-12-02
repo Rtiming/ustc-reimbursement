@@ -2,7 +2,7 @@
 (function(root){
   let c,p;
   const visible=e=>!!e?.getClientRects().length;
-  const sha=async s=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)))].map(x=>x.toString(16).padStart(2,'0')).join('');
+  const sha=ReimbursementPageContract.sha256;
   function configure(config,plan){c=config;p=plan;}
   function identity(){
     if(location.origin!=='https://cwzh.ustc.edu.cn'||location.pathname!=='/YBX/main.jsp'||$.getProjID()!=='WF_YBX'||$.UC.bindData('#0-userinfo.userid#')!==p.expected_userid)throw Error('SYSTEM_PRINT_IDENTITY_CHANGED');

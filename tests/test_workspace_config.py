@@ -59,6 +59,28 @@ class WorkspaceConfigTests(unittest.TestCase):
         self.assertIn('-I', run.call_args.args[0])
         self.assertEqual(runtime_python(self.root).parent.parent, self.root / '.local/mcp-venv')
 
+    def test_nested_activity_tool_keeps_the_marked_material_scope(self):
+        activity = self.root / '活动'
+        activity.mkdir()
+        (activity / '.activity-workspace-root').touch()
+        tool = activity / '团学实务' / '报销'
+        tool.mkdir(parents=True)
+        self.assertEqual(resolve_material_roots(tool), [activity])
+        self.assertEqual(AssistantService(tool).material_roots, [activity])
+        explicit = activity / '本案'
+        self.assertEqual(resolve_material_roots(tool, [explicit]), [explicit])
+
+    def test_activity_marker_does_not_expand_portable_or_standalone_scope(self):
+        (self.root / '.activity-workspace-root').touch()
+        self.assertEqual(resolve_material_roots(self.root), [self.root / 'materials'])
+        with self.assertRaises(APIError):
+            resolve_material_roots(self.root, for_setup=True)
+        isolated = self.root / '其他工具'
+        isolated.mkdir()
+        # 没有活动标记的独立检出仍沿用自己的父目录，不能猜测其他资料位置。
+        (self.root / '.activity-workspace-root').unlink()
+        self.assertEqual(resolve_material_roots(isolated), [self.root])
+
 
 if __name__ == '__main__':
     unittest.main()

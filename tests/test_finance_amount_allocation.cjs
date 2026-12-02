@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),{webcrypto}=require('node:crypto');
-const source=['finance_http.js','finance_native_protocol.js','finance_native_form.js','finance_amount_api.js'].map(f=>fs.readFileSync(require('node:path').join(__dirname,'../tools',f),'utf8')).join('\n');
+const source=['finance_page_contract.js','finance_http.js','finance_native_protocol.js','finance_native_form.js','finance_amount_api.js'].map(f=>fs.readFileSync(require('node:path').join(__dirname,'../tools',f),'utf8')).join('\n');
 const ctx=vm.createContext({performance,crypto:webcrypto,TextEncoder});vm.runInContext(source,ctx);
 const guid='A'.repeat(32),fields=['t.t_desc','t.invoice_amt','t.t_amt','t.old_amt','t.amt_sum','t.tk_guid','t.xtype','t.uni_prj_code','t.bu_code','t.t_name','t.ord','t.tlevel','t.tparent','t.tleaf','t.texpanded','t.tloaded'];
 const row=(id,parent,leaf,project,amount)=>({...Object.fromEntries(fields.map(k=>[k,''])),'t.tk_guid':guid,'t.ord':id,'t.tparent':parent,'t.tleaf':leaf?'true':'false','t.t_amt':amount,'t.invoice_amt':'12.00','t.uni_prj_code':project,'t.bu_code':project?'B1':'','t.old_amt':'12.00','t.amt_sum':'12.00'});

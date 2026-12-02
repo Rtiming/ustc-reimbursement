@@ -74,7 +74,7 @@ def run(input_path,output,*,recover=False):
     c=read(input_path)
     if c.get('schema')not in {SCHEMA,TRAVEL_SCHEMA}:raise ValueError('未知票据修改合同')
     checked(c['case']);checked(c['form']);checked(c['edit_manifest']);checked_text(c['adapter']);validate(c['edit'])
-    if c[kind(c)+'_contract']!=read(ROOT/('data/finance_'+kind(c)+'_contract.json')):raise ValueError('医疗固定合同已变')
+    if not recover and c[kind(c)+'_contract']!=read(ROOT/('data/finance_'+kind(c)+'_contract.json')):raise ValueError('医疗固定合同已变')
     _,paths=bundle(c['bundle']);output=Path(output)
     if recover:
         from assistant_api import atomic_json
@@ -83,7 +83,8 @@ def run(input_path,output,*,recover=False):
         pending=read(paths['state'].parent/'pending_write.json');v=pending.get('verification',{})
         if pending.get('operation')!='invoice:'+kind(c)+'-http'or v.get('input')!=ref(input_path):raise ValueError('只能恢复原医疗pending')
         old=read(v['save_receipt']);prepared=validate_prepare(c,checked(v['prepare']))
-        if sha(old['script'])!=old.get('source_sha256')or Path(old['script']).read_text()!=script(c,method(c,'Save'),{'pending_registered':True,'expected_plan':prepared}):raise ValueError('原医疗保存源码变化')
+        from finance_frozen_recovery import original_script
+        original_script(old,script(c,method(c,'Save'),{'pending_registered':True,'expected_plan':prepared}),error='原医疗保存源码变化')
         if old.get('phase')=='script_completed':saved=old
         else:
             import re

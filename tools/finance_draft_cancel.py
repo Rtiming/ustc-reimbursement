@@ -62,7 +62,7 @@ def prepare(service,case_id,job_id,artifact_id,decision_path,tab_id):
 def run(case_id,job_id,artifact_id,decision,tab_id,output,execute=False):
     output=Path(output)
     if output.exists():raise ValueError('不覆盖原取消回执')
-    service=AssistantService(ROOT,[ROOT.parent])
+    service=AssistantService(ROOT)
     with service.mutex(case_id),service.mutex(case_id,browser=True):
         plan=prepare(service,case_id,job_id,artifact_id,decision,tab_id)
         if not execute:atomic_json(output,{'ok':True,'execute':False,'plan':plan});return {'ok':True,'execute':False}
@@ -80,7 +80,7 @@ def run(case_id,job_id,artifact_id,decision,tab_id,output,execute=False):
 
 
 def register_recovery(case_id,recovery_path,output):
-    service=AssistantService(ROOT,[ROOT.parent]);output=Path(output);recovery_path=Path(recovery_path).resolve()
+    service=AssistantService(ROOT);output=Path(output);recovery_path=Path(recovery_path).resolve()
     if output.exists():raise ValueError('不覆盖原恢复登记')
     with service.mutex(case_id):
         _,paths=service.resolve(case_id);recovery=read_json(recovery_path);native_path=Path(recovery['receipt']).resolve()

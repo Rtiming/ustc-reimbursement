@@ -24,6 +24,8 @@ class FakeService:
     def artifact(self,cid,j,a):return self.jobs[j][0]
     def overview(self,cid):return{'unverified_write':False}
 
+# 浏览器传输均为合成fixture，显式选择其Mac后端；不探测宿主浏览器。
+@patch('sys.platform', 'darwin')
 class ApplicantHttpBatchTests(unittest.TestCase):
     def setUp(self):
         guard=patch('edge_runtime.browser_lock',nullcontext);guard.start();self.addCleanup(guard.stop)

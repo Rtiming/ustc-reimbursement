@@ -70,13 +70,13 @@ class GridExportTests(unittest.TestCase):
                 folder=Path(tmp);data=b'%PDF-'+b'x'*507;sha=hashlib.sha256(data).hexdigest()
                 config={'schema':'ustc-native-grid-export-v1','case_id':'fixture','expected_userid':'TEST001',
                     'tab_id':'7','session_token':'a'*32,'export_format':'PDF','scope':self.rows,'sources':{}}
-                code=source('grid-export');(folder/'native-grid-export-adapter.js').write_text(code)
+                code=source('grid-export');(folder/'native-grid-export-adapter.js').write_text(code,encoding='utf-8',newline='\n')
                 atomic_json(folder/'input.json',config)
                 def text(action,**kw):
                     return '(async()=>{\n'+code+'\nreturn await reimbursementGridExportApi('+json.dumps({**config,'action':action,**kw},ensure_ascii=False)+');})()'
                 metadata={'ok':True,'size':512,'sha256':sha}
                 for suffix,action,kw,result in [('begin','begin',{},metadata),('chunk-0','chunk',{'offset':0,'length':512},None)]:
-                    content=text(action,**kw);(folder/('grid-'+suffix+'.js')).write_text(content)
+                    content=text(action,**kw);(folder/('grid-'+suffix+'.js')).write_text(content,encoding='utf-8',newline='\n')
                     atomic_json(folder/('grid-'+suffix+'.json'),{'phase':'unknown'if unknown and action=='chunk'else'not_dispatched'if action=='chunk'else'script_completed',
                         'operation_kind':'read','source_sha256':hashlib.sha256(content.encode()).hexdigest(),
                         'result':result or {'ok':False,'injection_acknowledged':False,'error':'Mac财务桥拒绝/失败：tab_window_mismatch'}})

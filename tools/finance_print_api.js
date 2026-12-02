@@ -113,19 +113,23 @@ async function reimbursementPrintApi(c) {
     delete window[cacheKey];return{ok:true,kind:'school_print_rejected',school_rejected:true,rejection_code:'input_binding_mismatch',case_id:c.case_id,serial:c.serial,school_message:'登记金额或摘要与学校当前单据不符，未发起打印',observed:{amount:row['t.total_amt'],summary:row['t.abst']},system_write:false,business_transport:'native_http',requests};
   }
   s.native_status={code:row['t.status'],label:row['t.status_name']};s.node=row['t.node_id'];
-  function rejected(message){s.phase='rejected';const result={ok:true,kind:'school_print_rejected',school_rejected:true,case_id:c.case_id,serial:c.serial,native_status:s.native_status,school_message:message,requests,business_transport:'native_http',system_write:true,final_print_verified:false};delete window[cacheKey];return result;}
+  // 学校用带样式标记的提示表达明确拒绝，例如“该报销单财务已处理，请勿重复打印”；未通过即未打印。
+  const schoolTip=/^#left#font class="cont_tipword_\w+"#right#([\s\S]*?)#left#\/font#right#@?$/;
+  function schoolRefusal(message){return /^(error|err):/.test(message)||schoolTip.test(message);}
+  function schoolRefusalText(message){return message.match(schoolTip)?.[1]??message;}
+  function rejected(message){const rejected_at=s.phase;s.phase='rejected';const result={ok:true,kind:'school_print_rejected',school_rejected:true,rejected_at,case_id:c.case_id,serial:c.serial,native_status:s.native_status,school_message:message,requests,business_transport:'native_http',system_write:true,final_print_verified:false};delete window[cacheKey];return result;}
   if(row['t.status']==='-99')return rejected('当前仍为草稿');
   $.UC.appendDataType(grid.typeMap);
   for(const [key,value] of Object.entries(row))$.UC.setData('101-'+key,value);
   $.UC.setData('101-MultiRows',c.serial);$.UC.setData('101-MultiCount','1');
   s.phase='print_check';let response=await proc(specs[0].check_func,specs[0].procs);
-  if(!response.passed){if(!/^(error|err):/.test(response.message))throw Error('PRINT_API_AMBIGUOUS_SCHOOL_RESPONSE:'+response.message);return rejected(response.message);}
+  if(!response.passed){if(!schoolRefusal(response.message))throw Error('PRINT_API_AMBIGUOUS_SCHOOL_RESPONSE:'+response.message);return rejected(schoolRefusalText(response.message));}
   s.phase='print_option';response=await post('MainOperateAction_updateYbxMain.action',{serialNo:c.serial,isPrint:c.include_invoice_attachments?'Y':'N'},'json');
   s.option_response=response;
   if(response?.status!=='success')throw Error('PRINT_API_OPTION_NOT_CONFIRMED');
   $.UC.setData('61-pldy_isPrint',c.include_invoice_attachments?'Y':'N');
   s.phase='print_prepare';response=await proc(specs[1].check_func,specs[1].procs);
-  if(!response.passed){if(!/^(error|err):/.test(response.message))throw Error('PRINT_API_AMBIGUOUS_SCHOOL_RESPONSE:'+response.message);return rejected(response.message);}
+  if(!response.passed){if(!schoolRefusal(response.message))throw Error('PRINT_API_AMBIGUOUS_SCHOOL_RESPONSE:'+response.message);return rejected(schoolRefusalText(response.message));}
   $.UC.setData('61-serialno',c.serial);$.UC.setData('61-spinfo_serialno',c.serial);$.UC.setData('0-status_name_dtl',row['t.status']);
   s.phase='print_initialize';response=await proc('@',[definitions.init]);
   if(!response.passed)throw Error('PRINT_API_PRINT_INIT_REJECTED:'+response.message);

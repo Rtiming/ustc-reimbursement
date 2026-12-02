@@ -12,6 +12,8 @@ from material_intake import reject_links
 from print_delivery import deliver, fingerprint
 from registered_inputs import checked_reference, load_definition
 from registered_session import RegisteredSession
+from run_report import PRINT_STAGES, PROCESSED_TEXT
+from workflow_report import attach
 
 
 def prepare(service, case_id, *, merge_pdf=None, finance_only=None, output_root=None,
@@ -144,6 +146,7 @@ def run(service, case_id, *, merge_pdf=None, finance_only=None, output_root=None
     def checkpoint():
         report['pdf_exported'] = sum(bool(r.get('pdf')) for r in report['results'])
         report['held_count'] = sum(r['status'].startswith('held_') for r in report['results'])
+        report['processed_count'] = sum(r['status'] == 'processed_not_printed' for r in report['results'])
         atomic_json(report_path, report)
         atomic_json(session.folder / 'current-print-result.json', report)
 
@@ -223,8 +226,11 @@ def run(service, case_id, *, merge_pdf=None, finance_only=None, output_root=None
             if exported.get('school_rejected') is True:
                 state.update(phase='rejected_wait_approval', rejected_job_id=result['job_id'])
                 state.pop('export_job_id', None)
-                row.update(status='held_not_printable', issue=exported['school_message'],
-                           native_status=exported.get('native_status'), source_job_id=result['job_id'])
+                # 财务已处理的单不需要打印，单独记录，不算问题。
+                processed = PROCESSED_TEXT.search(exported['school_message'] or '')
+                row.update(status='processed_not_printed' if processed else 'held_not_printable', issue=exported['school_message'],
+                           native_status=exported.get('native_status'), source_job_id=result['job_id'],
+                           stage=PRINT_STAGES.get(exported.get('rejected_at'), '学校打印检查'))
             else:
                 if (exported.get('ok') is not True or exported.get('kind') != 'system_formal_print'
                         or exported.get('final_print_verified') is not True
@@ -252,6 +258,7 @@ def run(service, case_id, *, merge_pdf=None, finance_only=None, output_root=None
         } for e in spec['documents']]
         report['recovery'] = {'session_file': str(session.state_path),
             'instruction': '先读原job及报告；保留原工作页，恢复沿相同选项和输出根，不重放未知动作'}
+    attach(report, entry='print_batch', phase='print', execute=True, root=service.root)
     checkpoint()
     return report
 
@@ -277,7 +284,7 @@ def main():
         result = run(service, request['case_id'], execute=request['execute'],
                      expected_fingerprint=expected, **params)
     atomic_json(args.request.parent / 'output.json', result)
-    print(json.dumps({k: result.get(k) for k in ('ok', 'state', 'report_path', 'pdf_exported', 'held_count', 'error')}, ensure_ascii=False))
+    print(json.dumps({k: result.get(k) for k in ('ok', 'state', 'report_path', 'pdf_exported', 'held_count', 'processed_count', 'error', 'run_report')}, ensure_ascii=False))
     return 0 if result['ok'] else 2
 
 

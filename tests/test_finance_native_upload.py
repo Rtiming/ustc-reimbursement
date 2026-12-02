@@ -31,6 +31,7 @@ class NativeUploadTests(unittest.TestCase):
             'request_id':'stable-fixture','execute':True}
         command(self.service,self.request,self.folder);self.input=self.folder/'native-upload-input.json'
         self.c=read_json(self.input);self.actions=[];self.lose_upload=False;self.lose_save=False
+        self.original_guids=[]
 
     def body(self,action):
         files=[{**f,'filecode':'c'*32,'received':f['size'],'phase':'upload_received'}for f in self.c['batch']['files']]
@@ -38,7 +39,7 @@ class NativeUploadTests(unittest.TestCase):
             'token':self.c['token'],'batch':self.c['batch'],'files':files,'save_dispatched':action=='save',
             'phase':'save_accepted'if action=='save'else action,'system_write':action in {'upload','save'}}
         if action=='status':result.update(save_dispatched=True,phase='save_requested')
-        if action=='prepare':result.update(complete=True,sources=self.c['sources'],original_guids=[],definition_sha256=self.c['upload_contract']['definition_sha256'])
+        if action=='prepare':result.update(complete=True,sources=self.c['sources'],original_guids=self.original_guids,definition_sha256=self.c['upload_contract']['definition_sha256'])
         return result
 
     def runtime(self,args):
@@ -89,6 +90,70 @@ class NativeUploadTests(unittest.TestCase):
         self.assertEqual(self.actions,before+['save','finish']);recover.assert_called_once()
         self.assertEqual(self.actions.count('upload'),1)
         self.assertTrue((self.folder/'file-0-upload-original-marker.json').is_file())
+
+    def test_resume_and_ack_original_upload_after_repository_adapter_changes(self):
+        self.assertEqual(self.execute(),0)
+        save=self.folder/'upload-save.json'
+        lost=read_json(save);lost['phase']='unknown';lost['result']={'ok':False}
+        atomic_json(save,lost)
+        adapter=self.folder/'native-upload-adapter.js'
+        protected={p:p.read_bytes() for p in (self.pending,self.input,save,adapter)}
+        before=self.actions[:]
+        with patch('finance_http.source',return_value='// current repository changed'), \
+             patch('finance_backend.assert_original_transport'), \
+             patch('edge_runtime.read_marker',return_value=self.body('save')) as marker, \
+             patch('registered_page_owner.RegisteredPageOwner.before_child_dispatch'):
+            resumed=self.folder/'resumed-upload.json'
+            self.assertEqual(run(self.input,resumed,resume=True,runtime=self.runtime),0)
+            marker.assert_called_once()
+        self.assertEqual(self.actions,before)
+        self.assertTrue(all(p.read_bytes()==data for p,data in protected.items()))
+        inventory=self.folder/'independent-new-version.json'
+        atomic_json(inventory,self.inventory())
+        from reimburse import acknowledge
+        acknowledge(self.paths,inventory,'冻结原上传意图与独立发票库存','saved')
+        self.assertFalse(self.pending.exists())
+
+    def test_resume_rejects_changed_frozen_upload_adapter(self):
+        self.assertEqual(self.execute(),0)
+        adapter=self.folder/'native-upload-adapter.js'
+        adapter.write_bytes(adapter.read_bytes()+b' ')
+        before=self.actions[:]
+        with self.assertRaisesRegex(ValueError,'SHA'):
+            self.execute(resume=True)
+        self.assertEqual(self.actions,before)
+        self.assertTrue(self.pending.exists())
+
+    def test_prior_pool_removal_requires_exact_user_confirmation_and_no_concurrent_additions(self):
+        self.original_guids=['a'*32]
+        self.execute()
+        previous=read_json(self.pending)
+        inbound=self.inventory()
+        with self.assertRaisesRegex(ValueError, '原票池记录消失'):
+            verify_ack(self.paths,previous,inbound,'saved')
+        case=read_json(self.paths['case'])
+        confirmation={
+            'upload_input_sha256':previous['verification']['input_sha256'],
+            'guids':['a'*32],
+            'user_confirmation':'User confirmed deleting this old invoice.',
+        }
+        case.setdefault('material_context',{})['upload_prior_pool_removal']=confirmation
+        atomic_json(self.paths['case'],case)
+        self.assertEqual(verify_ack(self.paths,previous,inbound,'saved')['confirmed_prior_pool_removals'],['a'*32])
+
+        with self.subTest('unexpected addition'):
+            with_extra=copy.deepcopy(inbound)
+            grid=with_extra['result']['grids'][0]
+            grid['rows'].append({'t.tk_guid':'d'*32})
+            grid['records']+=1
+            with self.assertRaisesRegex(ValueError, '并发入池'):
+                verify_ack(self.paths,previous,with_extra,'saved')
+        for mismatch in ({'guids':['d'*32]}, {'guids':['a'*32,'a'*32]}, {'upload_input_sha256':'0'*64}):
+            with self.subTest(mismatch=mismatch):
+                case['material_context']['upload_prior_pool_removal']={**confirmation,**mismatch}
+                atomic_json(self.paths['case'],case)
+                with self.assertRaisesRegex(ValueError, '删除范围'):
+                    verify_ack(self.paths,previous,inbound,'saved')
 
     def test_independent_read_must_preserve_account_scope_completeness_and_exact_filecodes(self):
         self.execute();previous=read_json(self.pending)
@@ -200,6 +265,54 @@ class NativeUploadTests(unittest.TestCase):
             bridge.assert_not_called()
         form=read_json(self.paths['form']);form['serial']='12345';atomic_json(self.paths['form'],form)
         with self.assertRaises(ValueError):command(self.service,self.request,self.root/'no-created-case-upload')
+
+    def rejected_upload(self):
+        runtime=self.runtime
+        def rejected(args):
+            result=runtime(args);p=Path(args[args.index('--output')+1]);r=read_json(p)
+            if p.name=='file-0-upload.json':
+                r['result']={'ok':False,'error':'UPLOAD_API_FILECODE'};atomic_json(p,r)
+                return SimpleNamespace(returncode=1)
+            return result
+        with self.assertRaises(ValueError),patch('registered_page_owner.RegisteredPageOwner.before_child_dispatch'):
+            run(self.input,self.folder/'output.json',runtime=rejected)
+        inventory=self.inventory();inventory['result']['grids'][0].update(rows=[],records=0)
+        return read_json(self.pending),inventory
+
+    def test_completed_file_rejection_can_be_accounted_without_claiming_no_upload(self):
+        previous,inventory=self.rejected_upload()
+        proof=verify_ack(self.paths,previous,inventory,'needs_correction')
+        self.assertEqual(proof['phase'],'http_upload_rejected_before_invoice_save')
+        self.assertFalse(proof['financial_save_dispatched']);self.assertFalse(proof['saved'])
+        self.assertNotIn('no_upload_dispatched',proof)
+        p=self.folder/'independent.json';atomic_json(p,inventory)
+        from reimburse import acknowledge
+        acknowledge(self.paths,p,'completed file rejection; no save script; unchanged full inventory','needs_correction')
+        self.assertFalse(self.pending.exists())
+
+    def test_file_rejection_never_unlocks_prepared_save_unknown_or_other_error(self):
+        previous,inventory=self.rejected_upload();receipt=self.folder/'file-0-upload.json';original=read_json(receipt)
+        for change in ['unknown','other_error','stale_inventory','save_prepared','new_invoice','recognition']:
+            r=copy.deepcopy(original);i=copy.deepcopy(inventory)
+            if change=='unknown':r['phase']='unknown'
+            if change=='other_error':r['result']['error']='UPLOAD_API_HTTP_500'
+            if change=='stale_inventory':i['dispatch_intent_at_utc']=r['executed_at_utc']
+            if change=='save_prepared':(self.folder/'upload-save.js').write_text('never dispatched')
+            if change=='new_invoice':i['result']['grids'][0].update(rows=[{'t.tk_guid':'b'*32,'t.tk_no':'9'*20}],records=1)
+            if change=='recognition':i['result']['grids'][1].update(rows=[{'t.show_filename':'invoice.pdf'}],records=1)
+            atomic_json(receipt,r)
+            with self.subTest(change=change),self.assertRaises(ValueError):verify_ack(self.paths,previous,i,'needs_correction')
+            (self.folder/'upload-save.js').unlink(missing_ok=True)
+        atomic_json(receipt,original)
+
+    def test_file_rejection_after_multiple_verified_chunks(self):
+        self.raw.write_bytes(b'synthetic invoice '*12000)
+        m=read_json(self.paths['invoices']);m['original_files'][0]['sha256']=hashlib.sha256(self.raw.read_bytes()).hexdigest();atomic_json(self.paths['invoices'],m)
+        self.folder=self.root/'multiple-chunks';self.folder.mkdir();command(self.service,self.request,self.folder)
+        self.input=self.folder/'native-upload-input.json';self.c=read_json(self.input)
+        previous,inventory=self.rejected_upload()
+        proof=verify_ack(self.paths,previous,inventory,'needs_correction')
+        self.assertFalse(proof['financial_save_dispatched']);self.assertEqual(self.actions.count('append'),2)
 
 
 if __name__=='__main__':unittest.main()

@@ -11,7 +11,20 @@ SCRIPTS = ["finance_read_probe.js", "finance_definition_probe.js", "browser_auto
 RUNTIME_FILES = ["manifest.json", "popup.html", "popup.css", "popup.js", "native_bridge.js", *SCRIPTS]
 
 
+def render_native_bridge(source):
+    from ustc_cas import native_function
+    begin = '// BEGIN GENERATED USTC CAS'
+    end = '// END GENERATED USTC CAS'
+    if source.count(begin) != 1 or source.count(end) != 1:
+        raise ValueError('invalid_cas_build_markers')
+    prefix, chunk = source.split(begin)
+    _, suffix = chunk.split(end)
+    return prefix + begin + '\n' + native_function() + '\n' + end + suffix
+
+
 def main():
+    bridge = DEST / 'native_bridge.js'
+    bridge.write_text(render_native_bridge(bridge.read_text(encoding='utf-8')), encoding='utf-8')
     for name in SCRIPTS:
         shutil.copyfile(ROOT / "tools" / name, DEST / name)
     manifest = json.loads((DEST / "manifest.json").read_text())

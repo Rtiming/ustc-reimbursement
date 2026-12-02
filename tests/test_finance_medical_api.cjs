@@ -1,7 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),{webcrypto,createHash}=require('node:crypto');
 const root=require('node:path').resolve(__dirname,'..');
-const source=['finance_http.js','finance_native_protocol.js','finance_native_form.js','finance_medical_api.js'].map(n=>fs.readFileSync(root+'/tools/'+n,'utf8')).join('\n');
+const source=['finance_page_contract.js','finance_http.js','finance_native_protocol.js','finance_native_form.js','finance_medical_api.js'].map(n=>fs.readFileSync(root+'/tools/'+n,'utf8')).join('\n');
 async function run(mode='ok',write=false){
  const guid='a'.repeat(32),main='b'.repeat(32),userid='TEST001',calls=[];
  const row={'t.tk_guid':guid,'t.tk_mainguid':main,'t.tk_type':'MEDICAL','t.tk_code':'12345678','t.tk_code_abst':'医/12345678/1234567890',

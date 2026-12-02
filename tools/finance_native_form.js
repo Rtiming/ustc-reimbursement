@@ -8,7 +8,7 @@ const ReimbursementNativeForm = (() => {
   async function definition(http, contract) {
     const value = await http.post('loadDefinition.action?type=W', {winno: contract.winno, projid: 'WF_YBX'});
     const projected = Object.fromEntries(['wins','funcs','funcMap','actMap'].map(k => [k, value[k]]));
-    const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(canonical(projected)))))].map(n => n.toString(16).padStart(2,'0')).join('');
+    const hash = await ReimbursementPageContract.sha256(JSON.stringify(canonical(projected)));
     if (hash !== contract.definition_sha256) throw Error('NATIVE_FORM_DEFINITION_CHANGED');
     const form = value.funcs.find(f => String(f.funcno) === contract.funcno);
     const win = value.wins.find(w => String(w.winno) === (contract.save_winno || contract.winno));

@@ -147,5 +147,14 @@
     "ocr_hh": "4066ac5230a83d1e2883407a413629b3f57eca1a059fe42cc5ca0a04e30556f5",
     "ocr_hh_succCallBack": "bdd2bca353087a128c8f2dadf5f075b2c26e0227093ce1c667379f6a48fba43f",
     "callInterface": "3b7db6d168e6648a8479f4d1f6218e90158fe41be273f3638f9d07c6608b3639"
-  }
+  },
+  "normalizers": {},
+  "history": [
+    {
+      "kind": "migration",
+      "date": "2026-11-29",
+      "baseline": "802aad0",
+      "conclusion": "沿用已固定的SHA及指纹口径，新增规范化声明和换版历史"
+    }
+  ]
 }
