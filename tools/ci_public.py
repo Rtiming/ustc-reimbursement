@@ -22,9 +22,11 @@ def _verify_install_ocr_smoke(package):
         raise ValueError('install-ocr未生成smoke.json回执')
     for path in reversed(receipts):
         data = json.loads(path.read_text(encoding='utf-8'))
+        mcp = data.get('mcp') or {}
         if (
             data.get('ok') is True
-            and (data.get('mcp') or {}).get('tested') is True
+            and mcp.get('ok') is True
+            and mcp.get('protocol') == 'stdio'
             and (data.get('materials') or {}).get('tested') is True
             and (data.get('ocr') or {}).get('tested') is True
             and (data.get('ocr') or {}).get('expected_tokens_found') is True
