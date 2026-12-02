@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -98,6 +100,44 @@ def client_configuration_matches(directory, expected):
         return False
 
 
+def _bootstrap_platform():
+    system = platform.system()
+    machine = platform.machine().lower()
+    if system == 'Windows':
+        cpu = (os.environ.get('PROCESSOR_ARCHITEW6432') or os.environ.get('PROCESSOR_ARCHITECTURE') or machine).upper()
+        if cpu == 'ARM64' or 'ARM64' in machine.upper() or 'AARCH64' in machine.upper():
+            return 'windows-arm64'
+        if cpu == 'AMD64' or machine in {'amd64', 'x86_64'}:
+            return 'windows-x86_64'
+        return None
+    if system == 'Darwin':
+        return 'darwin-arm64' if machine in {'arm64', 'aarch64'} else 'darwin-x86_64' if machine in {'x86_64', 'amd64'} else None
+    if system == 'Linux':
+        return 'linux-aarch64' if machine in {'arm64', 'aarch64'} else 'linux-x86_64' if machine in {'x86_64', 'amd64'} else None
+    return None
+
+
+def bootstrapped_uv(root):
+    """复用启动器已按SHA校验提取的本目录uv；离线包或链接一律不走此路径。"""
+    root = Path(root).resolve()
+    if (root / 'offline').exists():
+        return None
+    plat = _bootstrap_platform()
+    if not plat:
+        return None
+    base = root / '.local/bootstrap'
+    candidate = base / plat / ('uv.exe' if os.name == 'nt' else 'uv')
+    if not candidate.exists():
+        return None
+    for part in (root / '.local', base, base / plat, candidate):
+        if part.is_symlink() or (getattr(part.lstat(), 'st_file_attributes', 0) & 0x400):
+            return None
+    resolved = candidate.resolve()
+    if not resolved.is_file() or not resolved.is_relative_to(base.resolve()):
+        return None
+    return resolved
+
+
 def setup(check_only=False, with_materials=False, material_roots=None, with_ocr=False):
     portable = portable_workspace(PROJECT)
     from ocr_runtime import read_profile as read_ocr_profile, status as ocr_status, configure_local
@@ -122,6 +162,14 @@ def setup(check_only=False, with_materials=False, material_roots=None, with_ocr=
         requirements = PROJECT / 'requirements-mcp.txt'
     expected_mcp = locked_packages(requirements)
     actual_mcp = installed_versions(python, expected_mcp, env) if portable else {}
+    materials = PROJECT / 'requirements-materials.lock.txt'
+    expected_materials = locked_packages(materials)
+    installed_materials = material_versions(python, expected_materials, env)
+    ocr_requirements = PROJECT / 'requirements-ocr.lock.txt'
+    expected_ocr = locked_packages(ocr_requirements) if ocr_requested else {}
+    actual_ocr = installed_versions(python, expected_ocr, env) if ocr_requested else {}
+
+    uv = bootstrapped_uv(PROJECT) if portable else None
     pip_prefix = [str(python), '-m', 'pip'] + (['--isolated'] if portable else [])
     pip_options = (
         ['--index-url', 'https://pypi.org/simple', '--only-binary', ':all:'] if portable else []
@@ -130,34 +178,64 @@ def setup(check_only=False, with_materials=False, material_roots=None, with_ocr=
         from offline_runtime import verify
         offline = verify(PROJECT)
         pip_options = ['--no-index', '--find-links', offline['wheels'], '--only-binary', ':all:']
+
+    marker = local / 'mcp_install.json'
+    digest = hashlib.sha256(requirements.read_bytes()).hexdigest()
+    previous = json.loads(marker.read_text(encoding='utf-8')) if marker.exists() else {}
+    need_mcp = (
+        previous.get('requirements_sha256') != digest
+        or previous.get('runtime_python') != str(python)
+        or (portable and actual_mcp != expected_mcp)
+    )
+    need_materials = with_materials and installed_materials != expected_materials
+    need_ocr = ocr_requested and actual_ocr != expected_ocr
+
     if not check_only:
         local.mkdir(exist_ok=True)
         if not python.exists():
-            subprocess.run(
-                [sys.executable, '-m', 'venv', str(runtime)], check=True, stdout=sys.stderr, env=env
-            )
-        marker = local / 'mcp_install.json'
-        digest = hashlib.sha256(requirements.read_bytes()).hexdigest()
-        previous = json.loads(marker.read_text(encoding='utf-8')) if marker.exists() else {}
-        if (
-            previous.get('requirements_sha256') != digest
-            or previous.get('runtime_python') != str(python)
-            or (portable and actual_mcp != expected_mcp)
-        ):
-            subprocess.run(
-                [
+            if uv is not None:
+                subprocess.run(
+                    [str(uv), 'venv', '--no-config', '--no-cache', '--link-mode', 'copy',
+                     '--python', sys.executable, str(runtime)],
+                    check=True,
+                    stdout=sys.stderr,
+                    env=env,
+                )
+            else:
+                subprocess.run(
+                    [sys.executable, '-m', 'venv', str(runtime)], check=True, stdout=sys.stderr, env=env
+                )
+        req_files = []
+        if need_mcp:
+            req_files.append(requirements)
+        if need_materials or need_ocr:
+            req_files.append(materials)
+        if need_ocr:
+            req_files.append(ocr_requirements)
+        if req_files:
+            req_args = [item for path in req_files for item in ('-r', str(path))]
+            if uv is not None:
+                install_cmd = [
+                    str(uv), 'pip', 'install',
+                    '--no-config',
+                    '--no-cache',
+                    '--link-mode', 'copy',
+                    '--python', str(python),
+                    '--default-index', 'https://pypi.org/simple',
+                    '--only-binary', ':all:',
+                    *req_args,
+                ]
+            else:
+                install_cmd = [
                     *pip_prefix,
                     'install',
                     '--disable-pip-version-check',
                     '--no-cache-dir',
                     *pip_options,
-                    '-r',
-                    str(requirements),
-                ],
-                check=True,
-                stdout=sys.stderr,
-                env=env,
-            )
+                    *req_args,
+                ]
+            subprocess.run(install_cmd, check=True, stdout=sys.stderr, env=env)
+        if need_mcp:
             atomic_json(
                 marker,
                 {
@@ -168,79 +246,51 @@ def setup(check_only=False, with_materials=False, material_roots=None, with_ocr=
             )
             if portable:
                 actual_mcp = installed_versions(python, expected_mcp, env)
-    materials = PROJECT / 'requirements-materials.lock.txt'
-    expected_materials = locked_packages(materials)
-    installed_materials = material_versions(python, expected_materials, env)
-    if with_materials and not check_only and installed_materials != expected_materials:
-        subprocess.run(
-            [
-                *pip_prefix,
-                'install',
-                '--disable-pip-version-check',
-                '--no-cache-dir',
-                *pip_options,
-                '-r',
-                str(materials),
-            ],
-            check=True,
-            stdout=sys.stderr,
-            env=env,
-        )
-        installed_materials = material_versions(python, expected_materials, env)
-        atomic_json(
-            local / 'materials_install.json',
-            {
-                'requirements_sha256': hashlib.sha256(materials.read_bytes()).hexdigest(),
-                'runtime_python': str(python),
-                'versions': installed_materials,
-                'installed_at_utc': stamp(),
-            },
-        )
+        if need_materials or need_ocr:
+            installed_materials = material_versions(python, expected_materials, env)
+            atomic_json(
+                local / 'materials_install.json',
+                {
+                    'requirements_sha256': hashlib.sha256(materials.read_bytes()).hexdigest(),
+                    'runtime_python': str(python),
+                    'versions': installed_materials,
+                    'installed_at_utc': stamp(),
+                },
+            )
     materials_ready = installed_materials == expected_materials
-    if ocr_requested:
-        ocr_requirements = PROJECT / 'requirements-ocr.lock.txt'
-        expected_ocr = locked_packages(ocr_requirements)
-        actual_ocr = installed_versions(python, expected_ocr, env)
-        if not check_only and actual_ocr != expected_ocr:
-            subprocess.run(
-                [
+    if ocr_requested and not check_only:
+        try:
+            configure_local(PROJECT)
+        except ValueError as error:
+            if getattr(error, 'code', None) != 'ocr_models_changed':
+                raise
+            # 只修复本工具虚拟环境中锁定包的模型，不接受变更后的SHA作新基线。
+            if uv is not None:
+                repair_cmd = [
+                    str(uv), 'pip', 'install',
+                    '--no-config',
+                    '--no-cache',
+                    '--link-mode', 'copy',
+                    '--python', str(python),
+                    '--default-index', 'https://pypi.org/simple',
+                    '--only-binary', ':all:',
+                    '--reinstall-package', 'rapidocr-onnxruntime',
+                    '--no-deps',
+                    'rapidocr-onnxruntime==' + expected_ocr['rapidocr-onnxruntime'],
+                ]
+            else:
+                repair_cmd = [
                     *pip_prefix,
                     'install',
                     '--disable-pip-version-check',
                     '--no-cache-dir',
                     *pip_options,
-                    '-r',
-                    str(ocr_requirements),
-                    '-r',
-                    str(materials),
-                ],
-                check=True,
-                stdout=sys.stderr,
-                env=env,
-            )
-        if not check_only:
-            try:
-                configure_local(PROJECT)
-            except ValueError as error:
-                if getattr(error, 'code', None) != 'ocr_models_changed':
-                    raise
-                # 只修复本工具虚拟环境中锁定包的模型，不接受变更后的SHA作新基线。
-                subprocess.run(
-                    [
-                        *pip_prefix,
-                        'install',
-                        '--disable-pip-version-check',
-                        '--no-cache-dir',
-                        *pip_options,
-                        '--force-reinstall',
-                        '--no-deps',
-                        'rapidocr-onnxruntime==' + expected_ocr['rapidocr-onnxruntime'],
-                    ],
-                    check=True,
-                    stdout=sys.stderr,
-                    env=env,
-                )
-                configure_local(PROJECT)
+                    '--force-reinstall',
+                    '--no-deps',
+                    'rapidocr-onnxruntime==' + expected_ocr['rapidocr-onnxruntime'],
+                ]
+            subprocess.run(repair_cmd, check=True, stdout=sys.stderr, env=env)
+            configure_local(PROJECT)
     ocr = ocr_status(PROJECT)
     version = None
     if python.exists():
