@@ -938,6 +938,31 @@ def write(path, record):
     temporary.replace(path)
 
 
+def open_portal_entry_native(tab_id, expected_userid=None):
+    """原生桥：门户标签不导航，扩展核对入口后同窗口另开后台标签（D0021）。"""
+    from finance_portal_entry import open_entry
+    try:
+        if mac_native_enabled():
+            import mac_edge_bridge as native
+            binding = mac_target()
+        else:
+            import windows_edge_bridge as native
+            snapshot_ = native.inventory()
+            row = next((t for t in snapshot_.get('session_tabs', snapshot_['tabs']) if t['tab_id'] == str(tab_id)), None)
+            if row is None:
+                raise AccessError('tab_missing', 'finance_entry')
+            binding = {'expected_window_id': row['window_id'], 'expected_epoch': native.status()['epoch']}
+        return open_entry(native, tab_id, '智能报销', expected_userid=expected_userid, binding=binding)
+    except TimeoutError:
+        raise AccessError('bridge_timeout', 'finance_entry') from None
+    except AccessError:
+        raise
+    except RuntimeError:
+        raise AccessError('bridge_error', 'finance_entry') from None
+    except ValueError:
+        raise AccessError('bridge_invalid_response', 'finance_entry') from None
+
+
 def ensure(tab_id, request_id, output, username='', password='', timeout=35, foreground=False, session_only=False, wait_for_submitted_login=False, prefer_portal=False):
     if prefer_portal and not session_only:
         raise ValueError('新入口仅在复用会话阶段经门户重进')
@@ -961,8 +986,13 @@ def ensure(tab_id, request_id, output, username='', password='', timeout=35, for
     deadline = time.monotonic() + timeout
     navigated = record.get('finance_entry_opened', False)
     original_tabs = set(record['entry_tabs_before'] if 'entry_tabs_before' in record else tabs())
+    first_observation = prior is None
     while True:
         s = snapshot(tab_id)
+        if first_observation:
+            # 请求开始时就已是门户页：这是现有门户，不归本次请求所有，只能另开标签进入。
+            record['started_on_portal'] = s['state'] == 'finance_home'
+            first_observation = False
         if navigated and s['state'] == 'finance_home':
             fresh = [id_ for id_ in tabs() if id_ not in original_tabs]
             observed = [(id_, snapshot(id_)) for id_ in fresh]
@@ -1045,9 +1075,20 @@ def ensure(tab_id, request_id, output, username='', password='', timeout=35, for
                 continue
             original_tabs = set(tabs())
             record['entry_tabs_before'] = sorted(original_tabs)
+            native_bridge = mac_native_enabled() or sys.platform == 'win32'
+            existing_portal = record.get('started_on_portal') is True
+            if existing_portal and not native_bridge:
+                # 旧AppleEvent通道不能另开标签；原有门户页不能被导航掉（D0021）。
+                return dict(s, state='portal_entry_needs_native_bridge', tab_id=str(tab_id), output=str(output),
+                            next='用原生桥（--bind-live）对门户标签办理，入口会另开标签', system_write=False)
             record['finance_entry_opened'] = True
             write(output, record)
-            result = evaluate(tab_id, FINANCE_ENTRY, stage='finance_entry')
+            if existing_portal:
+                # 请求开始前就在的门户是恢复锚点：入口另开后台标签，门户不动（D0021）。
+                result = open_portal_entry_native(tab_id)
+            else:
+                # 工具自己开的标签在登录途中经过门户：照原路在本标签进入，回执标签不变。
+                result = evaluate(tab_id, FINANCE_ENTRY, stage='finance_entry')
             record['finance_entry_result'] = result
             write(output, record)
             navigated = True

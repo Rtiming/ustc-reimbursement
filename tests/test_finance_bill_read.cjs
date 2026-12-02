@@ -5,7 +5,7 @@ const path = require('node:path');
 const runtime = fs.readFileSync(require('node:path').join(__dirname, '../tools/finance_http.js'), 'utf8');
 const source = runtime + '\n' + fs.readFileSync(path.join(__dirname, '../tools/finance_preview_api.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, '../tools/finance_business_api.js'), 'utf8');
 const contracts = JSON.parse(fs.readFileSync(path.join(__dirname, '../data/finance_business_contracts.json'))).domains;
-const columns = ['t.serial_no','t.REQ_INFO','t.status','t.status_name','t.total_amt','t.abst','t.node_id','t.wf_name'];
+const columns = ['t.serial_no','t.REQ_INFO','t.status','t.status_name','t.total_amt','t.abst','t.node_id','t.wf_name','t.uni_key'];
 async function run(domain, mode) {
   let clock=0,lastBinding=null;const delays=[];
   const sent=[], data={'0-USERINFO.USERID':'TEST001','0-USERINFO.USERNAME':'Test','WF_YBX$61-SERIALNO':'OTHER_BILL','WF_YBX$61-NODE_ID':'999','WF_YBX$61-WF_NAME':'OTHER_WORKFLOW','WF_YBX$330-COND':'OTHER_FILTER'};
@@ -21,9 +21,11 @@ async function run(domain, mode) {
         {wins:[],funcs:contracts[domain].map(c=>({...c,bindSql:mode==='definition_drift'?'changed':c.bindSql,prjfields:(c.wireColumns||c.columns)?.join(','),rowNum:String(c.pageSize),sortorder:mode==='circulation_drift'?'desc':'',formFields:c.emptyDefaults?.map(name=>({fieldname:'t.'+name,initdata:''})),colModel:c.columns?.map(name=>({name}))}))};
     } else if(o.url.includes('funcno=101&')) {
       const q=JSON.parse(o.data.userData);assert.equal(q['WF_YBX$99-T.SERIAL_NO'],'10001');
-      const noWorkflow=['draft_without_workflow','submitted_without_workflow'].includes(mode);
+      const noWorkflow=['draft_without_workflow','submitted_without_workflow','recalled_draft_with_workflow_name','draft_with_active_uni_key'].includes(mode);
       const legacy=mode==='legacy_paid_without_workflow';
-      result={records:1,total:1,page:1,rows:[{cell:['10001','TEST001-Test',legacy?'30':mode==='submitted_without_workflow'?'10':'-99',legacy?'审批完成-支付完成':'draft',mode==='amount'?'121':'120','Test',noWorkflow?'':'508',legacy||noWorkflow||mode==='workflow_missing'?'':'WF_TEST']}]};
+      const wfCell=mode==='recalled_draft_with_workflow_name'||mode==='draft_with_active_uni_key'?'YBX_LC':legacy||noWorkflow||mode==='workflow_missing'?'':'WF_TEST';
+      const uniKeyCell=mode==='draft_with_active_uni_key'?'789':'';
+      result={records:1,total:1,page:1,rows:[{cell:['10001','TEST001-Test',legacy?'30':mode==='submitted_without_workflow'?'10':'-99',legacy?'审批完成-支付完成':'draft',mode==='amount'?'121':'120','Test',noWorkflow?'':'508',wfCell,uniKeyCell]}]};
     } else if(o.url==='ybxPrint_yb4PrintHtml.action')result='Preview';
     else if(o.url==='common_bindSQLDataBackend.action') {
       if(mode?.startsWith('rate_limited')&&lastBinding!==null&&clock-lastBinding<200)
@@ -107,6 +109,11 @@ async function run(domain, mode) {
   assert.deepEqual(JSON.parse(JSON.stringify(draft.result.sections.map(s=>s.funcno))),['2040']);
   assert.deepEqual(JSON.parse(JSON.stringify(draft.result.not_applicable_sections.map(s=>s.funcno))),['109','495','1816']);
   assert(draft.sent.filter(o=>o.url==='common_bindSQLDataBackend.action').every(o=>!o.data.cvstr.includes('node_id')&&!o.data.cvstr.includes('wf_name')));
+  const recalled=await run('submission','recalled_draft_with_workflow_name');
+  assert.equal(recalled.result.workflow_state,'not_started');
+  assert.deepEqual(JSON.parse(JSON.stringify(recalled.result.sections.map(s=>s.funcno))),['2040']);
+  assert.deepEqual(JSON.parse(JSON.stringify(recalled.result.not_applicable_sections.map(s=>s.funcno))),['109','495','1816']);
+  await assert.rejects(()=>run('submission','draft_with_active_uni_key'),/WORKFLOW_BINDING/);
   const legacy=await run('submission','legacy_paid_without_workflow');
   assert.equal(legacy.result.complete,false);assert.equal(legacy.result.partial,true);
   assert.equal(legacy.result.workflow_state,'closed_missing_workflow_name');

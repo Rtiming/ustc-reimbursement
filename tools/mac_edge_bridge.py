@@ -121,11 +121,21 @@ def evaluate(source, tab_id, *, tab_id_namespace, expected_window_id, timeout=20
     return result
 
 def portal_access(tab_id, action, *, tab_id_namespace, expected_window_id, timeout=20):
-    if action not in {'inspect','enter','upgrade'}:raise ValueError('未知的财务门户操作')
+    if action not in {'inspect','upgrade'}:raise ValueError('未知的财务门户操作；进入子系统用portal_open_entry另开标签')
     current,target=_target(tab_id,tab_id_namespace,expected_window_id)
     result=_request('portal-access',{**target,'action':action},timeout=timeout,current=current)
     if not isinstance(result,str):raise BridgeUnavailable('门户固定动作没有原生字符串回执')
     return result
+
+
+def portal_open_entry(tab_id, entry, *, expected_userid=None, tab_id_namespace, expected_window_id, timeout=20):
+    """门户标签不导航：由扩展核对门户入口后在同窗口另开后台标签，返回新标签身份。"""
+    current,target=_target(tab_id,tab_id_namespace,expected_window_id)
+    args={**target,'entry':entry}
+    if expected_userid is not None:args['expected_userid']=expected_userid
+    raw=_request('portal-open-entry',args,timeout=timeout,current=current)
+    if not isinstance(raw,str):raise BridgeUnavailable('门户另开入口没有原生字符串回执')
+    return raw
 
 
 def validate_tab(tab_id, foreground=False, *, tab_id_namespace, expected_window_id, timeout=20):

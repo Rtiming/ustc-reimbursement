@@ -138,6 +138,23 @@ class NativeWorkflowTests(unittest.TestCase):
         acknowledge(self.paths,self.jobs['next_read']/'output.json','完整原单未变，原生选项检查派发前拒绝','not_applied')
         self.assertFalse(self.pending.exists())
 
+    def test_promise_acknowledgement_checked_locally_before_queue(self):
+        sha='6'*64
+        prepare={'result':{'environment':{'0-Is_ChengNuoShu':'Y'},'promise_sha256':sha}}
+        with self.assertRaises(ValueError) as ctx:n.require_promise_acknowledgement({},prepare)
+        self.assertIn(sha,str(ctx.exception))
+        with self.assertRaises(ValueError):n.require_promise_acknowledgement({'promise_sha256':'0'*64},prepare)
+        n.require_promise_acknowledgement({'promise_sha256':sha},prepare)
+        n.require_promise_acknowledgement({},{'result':{'environment':{'0-Is_ChengNuoShu':'N'},'promise_sha256':sha}})
+
+    def test_missing_promise_acknowledgement_is_pre_dispatch_only_without_writes(self):
+        base={'phase':'script_completed','result':{'ok':False,'state':'rejected_before_dispatch','error':'WORKFLOW_API_EXACT_PROMISE_ACKNOWLEDGEMENT_REQUIRED',
+              'system_write':False,'save_dispatched':False,'steps':[],'requests':[]}}
+        self.assertTrue(n.rejected_before_dispatch(base))
+        for key,value in [('system_write',True),('save_dispatched',True),('steps',[{'caption':'x'}]),('requests',[{'endpoint':'w'}]),('error','OTHER')]:
+            bad=copy.deepcopy(base);bad['result'][key]=value
+            with self.subTest(key=key):self.assertFalse(n.rejected_before_dispatch(bad))
+
     def test_completed_next_parse_failure_is_not_submission_and_needs_full_readback(self):
         runtime=self.runtime
         def failed_runtime(c,method,output,extra=None):

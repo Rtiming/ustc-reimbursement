@@ -24,7 +24,7 @@ class FinanceServiceTests(unittest.TestCase):
 
     def test_draft_changes_return_only_the_matching_procedure(self):
         from finance_service_catalog import route
-        for term, title in [('合单', '合单或增减已建单的发票'), ('撤销报销单', '撤销报销单'), ('补附件', '补付款凭证、订单或其他附件')]:
+        for term, title in [('合单', '合单或增减已建单的发票'), ('撤销报销单', '撤销报销单'), ('补附件', '补付款凭证、订单或其他附件'), ('508撤回', '退回草稿或508节点修改')]:
             with self.subTest(term=term):
                 result = route(None, query=term)
                 self.assertEqual([card['title'] for card in result['action_guides']], [title])

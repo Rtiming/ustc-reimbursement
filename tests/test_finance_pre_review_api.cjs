@@ -8,6 +8,14 @@ async function run(mode='ok') {
   const hash=Buffer.from(await webcrypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(canonical(def))))).toString('hex');
   const slots=Array.from({length:4},(_,i)=>({index:i,name:'ustc_xmysr'+(i||''),count:'10',uuid:String(i).repeat(32),source_table:'QT',multi_choice:'N',select_or_and:'A',project_code:''}));
   const original=slots.map(s=>Object.fromEntries([...names.map(n=>[n.toUpperCase(),'']),['SERIAL_NO','10001'],['LC_PARAMS_NAME',s.name],['PARAM_SHOW_NAME','[项目预审人'+(s.index+1)+']'],['LC_APPROVER',''],['LC_APPROVER_NAME','']]));
+  if(mode==='persisted_param_key'){
+    original[0].PARAM_KEY='P001';original[0].PARAM_KEY3='P001/Person One';
+    original[1].PARAM_KEY='P002';original[1].PARAM_KEY3='P002/Person Two';
+  }
+  if(mode==='persisted_name_mismatch'){
+    original[0].PARAM_KEY='P001';original[0].PARAM_KEY3='P001/Other';
+    original[1].PARAM_KEY='P002';original[1].PARAM_KEY3='P002/Person Two';
+  }
   const read={ok:true,complete:true,bill:{'t.status':mode==='approved'?'10':'-99','t.lc_finish':mode==='approved'?'T':'F'},workflow_parameters:slots,requests:[],sections:slots.map((slot,i)=>({slot,funcno:'1297',kind:'form',rows:[original[i]]}))};
   let reads=0,saves=0;const sent=[],$={getProjID:()=> 'WF_YBX',UC:{userData:{'0-USERINFO.USERID':'TEST001'},bindData:()=> 'TEST001'},ajax:o=>{
     sent.push(o);let result=def;
@@ -28,6 +36,8 @@ async function run(mode='ok') {
 (async()=>{
   const a=await run();assert.equal(a.saves,2);assert.equal(a.r.system_write,true);assert.equal(Object.keys(a.p.original).length,4);
   const empty=await run('empty');assert.equal(empty.saves,0);assert(empty.r.requires_readback);
+  const persisted=await run('persisted_param_key');assert.equal(persisted.saves,0);assert.equal(Object.keys(persisted.p.changes).length,0);assert(persisted.r.requires_readback);
+  const mismatch=await run('persisted_name_mismatch');assert.equal(mismatch.saves,1);assert.deepEqual(Object.keys(mismatch.p.changes),['0']);
   for(const mode of ['approved','drift']){const a=await run(mode);assert.equal(a.saves,0);assert.equal(a.r.state,'rejected_before_save');}
   const unknown=await run('timeout');assert.equal(unknown.saves,2);assert.equal(unknown.r.state,'unknown_save_readback_required');
   await assert.rejects(()=>run('hidden'));

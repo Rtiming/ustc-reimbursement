@@ -12,7 +12,7 @@ GROUPS = {
     'feedback': ('财务挂单理由', ['finance_feedback']),
     'recovery': ('退回与恢复', ['correction','invoice_retry','read_system','record_result','result','task_view','pdf_export_inspect']),
     'rules': ('规范与专项', ['standards_read','standards_init','standards_add_profile','standards_change','standards_select','standards_import']),
-    'delivery': ('清单与交付', ['case_delivery','pdf_export','print_batch','bill_batch','activity','render','ledger_query','ledger_trace']),
+    'delivery': ('清单与交付', ['case_delivery','pdf_export','print_batch','bill_batch','activity','render','ledger_query','ledger_trace','flow_query','flow_search','flow_trace','flow_overview','flow_index_query']),
     'settings': ('连接与帮助', ['bridge','finance_connection','capabilities','guide','tabs','access','assist']),
 }
 TITLES = {
@@ -39,7 +39,7 @@ TITLES = {
     'applicant_batch':'批量本人确认','submission':'准备并提交原单','finance_feedback':'取得挂单理由并汇总',
     'correction':'修正退回原单','invoice_retry':'处理异常票据','read_system':'回读或恢复原结果','record_result':'登记已核实结果','result':'查看原任务进度','pdf_export_inspect':'核查原导出任务',
     'standards_read':'查看适用规范','standards_init':'建立私人规范库','standards_add_profile':'增加专项','standards_change':'修订专项规则','standards_select':'选择本次适用规则',
-    'pdf_export':'导出系统单据','print_batch':'批量正式打印','bill_batch':'按账号导出审批单与挂单清单','activity':'填写活动审批表','render':'预览文档页面','ledger_query':'查询报销总账','ledger_trace':'追溯费用与原件',
+    'pdf_export':'导出系统单据','print_batch':'批量正式打印','bill_batch':'按账号导出审批单与挂单清单','activity':'填写活动审批表','render':'预览文档页面','ledger_query':'查询报销总账','ledger_trace':'追溯费用与原件','flow_query':'查询流水白名单视图','flow_search':'检索消费与报销流水','flow_trace':'追溯流水与单据关联','flow_overview':'查看流水与覆盖概览','flow_index_query':'多维索引检索与证据核查',
     'capabilities':'检查本机能力','guide':'查看操作帮助','tabs':'查找本机财务页面','access':'连接学校财务系统',
 }
 

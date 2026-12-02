@@ -4,9 +4,9 @@ import re
 from pathlib import Path
 from validate_config import money
 
-ACTIONS = ['applicant-inspect','applicant-readback','applicant-recover','applicant-refresh','applicant-documents','inspect', 'status', 'status-readback', 'print-inspect', 'print-api-inspect', 'print-api-status', 'template-inspect', 'detail-open', 'detail-continue', 'detail-return', 'grid-export-menu', 'grid-export-execute', 'system-print-open', 'system-print-choice', 'system-print-read', 'system-print-status', 'system-print-dismiss', 'applicant-open', 'verification-cancel', 'applicant-return', 'dismiss-validation', 'delivery-open', 'options', 'next', 'promise', 'department', 'applicant-agree']
+ACTIONS = ['applicant-inspect','applicant-readback','applicant-recover','applicant-refresh','applicant-documents','inspect', 'status', 'status-readback', 'print-inspect', 'print-api-inspect', 'print-api-status', 'template-inspect', 'detail-open', 'detail-continue', 'detail-return', 'grid-export-menu', 'grid-export-execute', 'system-print-open', 'system-print-choice', 'system-print-read', 'system-print-status', 'system-print-dismiss', 'applicant-open', 'verification-cancel', 'applicant-return', 'dismiss-validation', 'delivery-open', 'options', 'next', 'promise', 'department', 'applicant-agree', 'applicant-reject']
 ACTIONS += ['workflow-inspect','applicant-prepare','workflow-readback','workflow-recover','options-recover']
-WRITE_ACTIONS = ['options', 'next', 'promise', 'department', 'applicant-agree']
+WRITE_ACTIONS = ['options', 'next', 'promise', 'department', 'applicant-agree', 'applicant-reject']
 
 from submission_plan import view_plan, validate_plan, validate_action_plan
 

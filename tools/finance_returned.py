@@ -39,10 +39,11 @@ def command(service,request,folder):
     if adapter.exists():
         if adapter.read_text()!=frozen_adapter:raise ValueError('原退回适配器源码变化')
     else:adapter.write_text(frozen_adapter);adapter.chmod(0o600)
+    domains=read(ROOT/'data/finance_business_contracts.json')['domains']
     c={'schema':SCHEMA,'case_id':cid,'serial':f['serial'],'expected_amount':f['amount'],'expected_userid':who,'tab_id':p['tab_id'],
        'action':action,'execute':request['execute'],'bundle':str(bundle),'form':ref(paths['form']),'case':ref(paths['case']),'invoices':ref(paths['invoices']),
        'authority':binding,'expected_guids':sorted(x['guid']for x in invoices['selected_invoices']),
-       'used_contracts':read(ROOT/'data/finance_business_contracts.json')['domains']['used_invoices'],
+       'used_contracts':domains['used_invoices'],'submission_contracts':domains['submission'],'approval_contracts':domains['approval'],
        'returned_contract':read(ROOT/'data/finance_returned_contract.json'),'adapter':ref(adapter),
        'token':hashlib.sha256((cid+':'+request['request_id']).encode()).hexdigest()}
     if action=='returned-open':
@@ -94,6 +95,7 @@ def verify_readback(c,envelope,when,prepared):
         if r.get(k)!=v:raise ValueError('退回原单独立回读不符：'+k)
     stable_rows=lambda rows:sorted(({k:v for k,v in row.items()if k!='t.status_name'}for row in rows),key=lambda x:x['t.tk_guid'])
     if r['bill']['t.status']!='-99' or r['bill']['t.lc_finish']!='F' or r['bill']['t.total_amt']!=prepared['bill']['t.total_amt'] or stable_rows(r['rows'])!=stable_rows(prepared['rows']):raise ValueError('原号、金额、归属或草稿状态未确认')
+    if prepared['bill'].get('t.status')=='-2' and r.get('pending_approval_cleared')is not True:raise ValueError('原508待审批任务尚未独立核实清空')
     return r
 
 def run(path,output,recover=False):

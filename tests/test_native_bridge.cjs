@@ -90,11 +90,11 @@ function harness(options={}) {
   assert.equal(await portal.call('portal-access',{tab_id:'11',expected_window_id:'1',action:'inspect'}),'fixture-result');
   assert.equal(portal.state.scripts[0].args[0],'inspect');assert(!String(portal.state.scripts[0].func).includes('eval('));
   await assert.rejects(portal.call('portal-access',{tab_id:'11',action:'arbitrary'}),/invalid_evaluate/);
-  await assert.rejects(a.call('portal-access',{tab_id:'11',action:'enter'}),/wrong_origin/);
+  await assert.rejects(a.call('portal-access',{tab_id:'11',action:'enter'}),/invalid_evaluate/);
   const http = harness({financeUrl:'http://cwzh.ustc.edu.cn/WFManager/home2.jsp;jsessionid=fixture?ticket=private'});
   const inspect = JSON.parse(await http.call('portal-access',{tab_id:'11',action:'inspect'}));
   assert.equal(inspect.path,'http://cwzh.ustc.edu.cn/WFManager/home2.jsp');
-  await assert.rejects(http.call('portal-access',{tab_id:'11',action:'enter'}),/wrong_origin/);
+  await assert.rejects(http.call('portal-access',{tab_id:'11',action:'enter'}),/invalid_evaluate/);
   assert.equal(JSON.parse(await http.call('portal-access',{tab_id:'11',action:'upgrade'})).state,'secure_finance_entry');
   assert.deepEqual(http.state.updated,[{id:11,url:'https://cwzh.ustc.edu.cn/WFManager/home2.jsp'}]);
   assert.equal(http.state.active,10);assert.equal(http.state.scripts.length,0);
@@ -155,6 +155,51 @@ function harness(options={}) {
   await assert.rejects(a.call('raw-click'), /unsupported_operation/);
   const separate=harness();const separateWindow=await separate.call('create-finance-window');assert.equal(separateWindow.window_created,true);assert.equal(separate.state.created[0].url,ENTRY);assert.equal(separate.state.created[0].focused,false);assert.equal(separate.state.active,10);
   await assert.rejects(separate.call('create-finance-window',{url:'https://elsewhere.invalid'}),/invalid_create/);
+
+  // D0021：门户只读不导航；入口在同窗口另开后台标签，签发地址不出浏览器。
+  const PORTAL='https://cwzh.ustc.edu.cn/WFManager/home2.jsp';
+  const YBX={label:'智能报销',project:'YBX',mode:'WINOPEN',entry_path:'/YBX/main2.jsp',query_keys:['context','pId']};
+  const CWQ={label:'项目查询',project:'WF_CWQ',mode:'frame',entry_path:'/WF_CWQ/main2.jsp',query_keys:['context','pId','sso']};
+  const portalPage=(over={})=>{
+    const links=over.links??[{label:'智能报销',href:"javascript:navToPrj('YBX');"},{label:'项目查询',href:"javascript:navToPrj('WF_CWQ');"}];
+    const urls=over.urls??{YBX:'WINOPEN/YBX/main2.jsp?context=SIGNED&pId=9',WF_CWQ:'/WF_CWQ/main2.jsp?context=SIGNED&pId=9&sso=1'};
+    return {location:new URL(over.href??PORTAL),URL,
+      document:{querySelectorAll:()=>links.map(l=>({textContent:l.label,getClientRects:()=>[1],getAttribute:n=>n==='href'?l.href:null})),
+        getElementById:id=>urls[id]===undefined?null:{getAttribute:n=>n==='url'?urls[id]:null}},
+      window:{jQuery:{UC:{bindData:()=>over.userid??'PB00000000'}}}};
+  };
+  const openHarness=(page)=>{const h=harness({financeUrl:PORTAL});
+    h.context.chrome.scripting.executeScript=async ({func,args})=>{h.state.scripts.push({func,args});
+      return [{result:vm.runInNewContext('('+func.toString()+')(...ARGS)',{...page,ARGS:args})}];};return h;};
+  const ok=openHarness(portalPage());
+  const okRaw=await ok.call('portal-open-entry',{tab_id:'11',expected_window_id:'1',entry:YBX,expected_userid:'PB00000000'});
+  const okResult=JSON.parse(okRaw);
+  assert.equal(okResult.state,'finance_entry_opened');assert.equal(okResult.portal_tab_id,'11');assert.equal(okResult.portal_preserved,true);
+  assert.equal(okResult.portal_navigation_requested,false);assert.equal(okResult.foreground_requested,false);
+  assert(!okRaw.includes('SIGNED')&&!okRaw.includes('context='),'signed entry address must stay in the browser');
+  assert.equal(ok.state.created.length,1);assert.equal(ok.state.created[0].active,false);assert.equal(ok.state.created[0].windowId,1);
+  assert.equal(ok.state.created[0].url,'https://cwzh.ustc.edu.cn/YBX/main2.jsp?context=SIGNED&pId=9');
+  assert.equal(okResult.new_tab_id,String(ok.state.next-1));assert.equal(ok.state.active,10,'user selection untouched');
+  assert(ok.state.updated.every(u=>u.id!==11),'portal tab itself is never updated');
+  assert.deepEqual(ok.state.updated.at(-1),{id:Number(okResult.new_tab_id),autoDiscardable:false});
+  const frame=openHarness(portalPage());
+  const frameResult=JSON.parse(await frame.call('portal-open-entry',{tab_id:'11',expected_window_id:'1',entry:CWQ}));
+  assert.equal(frameResult.state,'finance_entry_opened');assert.equal(frame.state.created[0].url,'https://cwzh.ustc.edu.cn/WF_CWQ/main2.jsp?context=SIGNED&pId=9&sso=1');
+  for(const [page,state] of [[portalPage({userid:'OTHER0001'}),'portal_account_mismatch'],
+      [portalPage({links:[{label:'智能报销',href:"javascript:navToPrj('YBX');"},{label:'智能报销',href:"javascript:navToPrj('YBX');"}]}),'finance_entry_contract_changed'],
+      [portalPage({urls:{YBX:'WINOPEN/YBX/main2.jsp?context=SIGNED'}}),'finance_entry_contract_changed'],
+      [portalPage({urls:{YBX:'WINOPEN/OTHER/main2.jsp?context=SIGNED&pId=9'}}),'finance_entry_contract_changed'],
+      [portalPage({urls:{YBX:'WINOPEN//evil.invalid/YBX/main2.jsp?context=SIGNED&pId=9'}}),'finance_entry_contract_changed']]){
+    const h=openHarness(page);
+    const r=JSON.parse(await h.call('portal-open-entry',{tab_id:'11',expected_window_id:'1',entry:YBX,expected_userid:'PB00000000'}));
+    assert.equal(r.state,state);assert.equal(r.new_tab_created,false);assert.equal(h.state.created.length,0);assert.equal(h.state.updated.length,0);
+  }
+  await assert.rejects(openHarness(portalPage()).call('portal-open-entry',{tab_id:'11',entry:{...YBX,entry_path:'/../x'}}),/invalid_evaluate/);
+  await assert.rejects(openHarness(portalPage()).call('portal-open-entry',{tab_id:'11',entry:YBX,url:'https://elsewhere.invalid'}),/invalid_evaluate/);
+  await assert.rejects(a.call('portal-open-entry',{tab_id:'11',entry:YBX}),/wrong_origin/);
+  const httpPortal=harness({financeUrl:'http://cwzh.ustc.edu.cn/WFManager/home2.jsp'});
+  await assert.rejects(httpPortal.call('portal-open-entry',{tab_id:'11',entry:YBX}),/wrong_origin/);
+  assert.equal(httpPortal.state.created.length,0);
   const oldReadCount=a.state.scripts.length;
   const legacy=JSON.parse(await a.call('page-read',{tab_id:'11',scope:'finance',source:'fixture'}));
   assert.equal(legacy.value,'fixture-result');assert.equal(a.state.scripts.length,oldReadCount+1);

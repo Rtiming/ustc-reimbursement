@@ -24,7 +24,8 @@ PROCESSED_TEXT = re.compile('已处理|请勿重复打印')
 
 class RunReport:
     def __init__(self, tool, action, latest_path):
-        self.tool, self.action, self.latest_path = tool, action, Path(latest_path)
+        self.tool, self.action = tool, action
+        self.latest_path = Path(latest_path) if latest_path is not None else None
         self.started_at = dt.datetime.now().isoformat(timespec='seconds')
         self.problems = []
         self.result = None
@@ -68,5 +69,10 @@ def write_json(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name('.' + uuid.uuid4().hex + '.part')
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=1), encoding='utf-8')
-    os.replace(temporary, path)
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            json.dump(value, stream, ensure_ascii=False, indent=1)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)

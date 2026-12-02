@@ -1,0 +1,409 @@
+{
+  "schema": "spend-taxonomy.v1",
+  "version": "1",
+  "note": "正交消费类目规则：回答“买了什么”（与报销/资金属性classification独立）。按顺序第一条命中即定；流水处taxonomy.local.json的rules排在这些之前，merchant_aliases与这里合并。",
+  "merchant_aliases": [
+    {"match": "北京煦衡科技", "norm": "AI-MEMBER"},
+    {"match": "杭州深度求索", "norm": "DeepSeek"},
+    {"match": "龙南市极坐标", "norm": "t-cc(极坐标商贸)"},
+    {"match": "不见子都", "norm": "CapybaraToken"},
+    {"match": "月之暗面", "norm": "Kimi(月之暗面)"},
+    {"match": "Yuansfer", "norm": "Apple美区充值(Yuansfer)"},
+    {"match": "中国铁路网络", "norm": "12306中铁网络"},
+    {"match": "中铁网络", "norm": "12306中铁网络"},
+    {"match": "滴滴出行", "norm": "滴滴出行"},
+    {"match": "高德打车", "norm": "高德打车"},
+    {"match": "哈啰", "norm": "哈啰出行"},
+    {"match": "摩拜", "norm": "美团单车(摩拜)"},
+    {"match": "卡旺卡", "norm": "卡旺卡"},
+    {"match": "太古可口可乐", "norm": "太古可口可乐"},
+    {"match": "可口可乐", "norm": "太古可口可乐"},
+    {"match": "luckincoffee", "norm": "瑞幸咖啡"},
+    {"match": "瑞幸", "norm": "瑞幸咖啡"},
+    {"match": "蜜雪冰城", "norm": "蜜雪冰城"},
+    {"match": "沪上阿姨", "norm": "沪上阿姨"},
+    {"match": "麦当劳", "norm": "麦当劳"},
+    {"match": "肯德基", "norm": "肯德基"},
+    {"match": "塔斯汀", "norm": "塔斯汀中国汉堡"},
+    {"match": "老乡鸡", "norm": "老乡鸡"},
+    {"match": "费比欧", "norm": "FABIOs披萨"},
+    {"match": "FABIO", "norm": "FABIOs披萨"},
+    {"match": "中商罗森", "norm": "罗森便利店"},
+    {"match": "筑玛商贸", "norm": "Iamlingshi中科大店"},
+    {"match": "学专超市", "norm": "学专超市"},
+    {"match": "无锡小净", "norm": "U净洗烘"},
+    {"match": "U净", "norm": "U净洗烘"},
+    {"match": "窝趣云打印", "norm": "窝趣云打印"},
+    {"match": "随印通", "norm": "随印通打印"},
+    {"match": "美团平台商户", "norm": "美团"},
+    {"match": "拼多多平台商户", "norm": "拼多多"},
+    {"match": "京东商城", "norm": "京东"},
+    {"match": "蚂蚁（杭州）基金", "norm": "蚂蚁基金"},
+    {"match": "肯特瑞", "norm": "京东肯特瑞小金库"},
+    {"match": "腾安基金", "norm": "腾安基金"}
+  ],
+  "rules": [
+    {
+      "id": "dup-leg",
+      "category": "内部流转",
+      "subcategory": "资金扣款重复",
+      "tags": ["去重"],
+      "when": {"class_in": ["资金扣款重复"]}
+    },
+    {
+      "id": "internal-transfer",
+      "category": "内部流转",
+      "subcategory": "账户互转与充值",
+      "tags": ["内部流转"],
+      "when": {"class_in": ["内部转账", "他人代付"]}
+    },
+    {
+      "id": "credit-repay",
+      "category": "金融理财",
+      "subcategory": "信贷与账单还款",
+      "tags": ["还款"],
+      "when": {"class_in": ["还款"]}
+    },
+    {
+      "id": "invest-wealth",
+      "category": "金融理财",
+      "subcategory": "基金与小金库申赎",
+      "tags": ["投资理财"],
+      "when": {"class_in": ["投资理财"]}
+    },
+    {
+      "id": "school-scholarship",
+      "category": "收入与奖助",
+      "subcategory": "奖助学金",
+      "tags": ["学校收入"],
+      "when": {"class_in": ["奖助学金"]}
+    },
+    {
+      "id": "school-stipend",
+      "category": "收入与奖助",
+      "subcategory": "劳务与稿酬",
+      "tags": ["学校收入"],
+      "when": {"class_in": ["劳务稿酬"]}
+    },
+    {
+      "id": "reimb-inflow",
+      "category": "收入与奖助",
+      "subcategory": "报销回款",
+      "tags": ["报销到账"],
+      "when": {"class_in": ["报销到账"]}
+    },
+    {
+      "id": "member-settle",
+      "category": "人情往来",
+      "subcategory": "成员垫付结清",
+      "tags": ["成员往来"],
+      "when": {"class_in": ["成员结清"]}
+    },
+    {
+      "id": "p2p-redpacket",
+      "category": "人情往来",
+      "subcategory": "红包礼金",
+      "tags": ["红包"],
+      "when": {"class_in": ["亲友往来"], "text_any": ["红包"]}
+    },
+    {
+      "id": "p2p-transfer",
+      "category": "人情往来",
+      "subcategory": "亲友转账",
+      "tags": ["往来"],
+      "when": {"class_in": ["亲友往来"]}
+    },
+    {
+      "id": "ai-research-services",
+      "category": "科研与AI",
+      "subcategory": "AI订阅与API",
+      "tags": ["科研", "AI"],
+      "when": {
+        "text_any": [
+          "AI-MEMBER", "北京煦衡", "DeepSeek", "深度求索", "Claude", "ChatGPT",
+          "TokenFlux", "Capybara", "不见子都", "极坐标", "t-cc", "月之暗面",
+          "Kimi", "OpenAI", "Anthropic", "Cursor", "丽萨", "Google Play", "Yuansfer"
+        ]
+      }
+    },
+    {
+      "id": "research-hw-software",
+      "category": "科研与AI",
+      "subcategory": "科研软件与实验硬件",
+      "tags": ["科研", "实验"],
+      "when": {
+        "text_any": [
+          "RoboDK", "RoboMaster", "StackForce", "Unitree", "关节电机", "电调", "主控板",
+          "机器人", "激光雷达", "RPLIDAR", "Arduino", "STM32", "单片机", "开源MV", "紫铜箔",
+          "拓竹", "PLA", "3D打印", "软著", "科迪生", "传感器", "示波器", "电动推杆",
+          "伺服", "丝杆", "轴承", "铝型材", "超导", "线圈", "焊锡", "嘉立创", "立创商城"
+        ]
+      }
+    },
+    {
+      "id": "club-activity",
+      "category": "团学与活动",
+      "subcategory": "活动物资与团建",
+      "tags": ["团学", "活动"],
+      "when": {
+        "text_any": [
+          "团建", "帆布袋定制", "融创乐园", "游园会", "支教", "学生会",
+          "文创定制", "条幅", "展架", "奖杯", "证书定制", "活动室", "猜灯谜", "灯笼支撑架"
+        ]
+      }
+    },
+    {
+      "id": "drinks-tea-coffee",
+      "category": "饮品甜品",
+      "subcategory": "咖啡奶茶与甜品",
+      "tags": ["饮品"],
+      "when": {
+        "text_any": [
+          "卡旺卡", "瑞幸", "luckin", "蜜雪冰城", "沪上阿姨", "茶百道", "霸王茶姬",
+          "喜茶", "奈雪", "古茗", "一点点", "CoCo", "星巴克", "库迪", "奶茶",
+          "咖啡", "COFFEE", "逸派食品", "甜盏", "清补凉", "水果捞", "甜品", "冰淇淋", "书亦", "益禾堂", "甜啦啦"
+        ]
+      }
+    },
+    {
+      "id": "drinks-vending",
+      "category": "饮品甜品",
+      "subcategory": "瓶装饮料与售货机",
+      "tags": ["饮品", "自动售货"],
+      "when": {
+        "text_any": [
+          "可口可乐", "太古", "友宝", "售货机", "售货柜", "农夫山泉", "冰红茶", "饮料"
+        ]
+      }
+    },
+    {
+      "id": "dining-delivery",
+      "category": "餐饮美食",
+      "subcategory": "外卖与闪购",
+      "tags": ["餐饮", "外卖"],
+      "when": {
+        "text_any": [
+          "淘宝闪购", "饿了么", "外卖订单", "美团外卖", "美团订单", "美团平台商户", "美团"
+        ],
+        "not_text_any": ["单车", "骑行", "打车", "酒店", "门票", "摩拜"]
+      }
+    },
+    {
+      "id": "dining-fastfood",
+      "category": "餐饮美食",
+      "subcategory": "快餐正餐与餐厅",
+      "tags": ["餐饮"],
+      "when": {
+        "text_any": [
+          "麦当劳", "肯德基", "KFC", "塔斯汀", "汉堡", "老乡鸡", "FABIO", "费比欧",
+          "披萨", "肉夹馍", "炒饭", "肠粉", "牛排", "冒菜", "炸鸡", "生煎", "包子",
+          "菜煎饼", "早点", "面馆", "米线", "麻辣烫", "烧烤", "火锅", "餐厅", "餐饮",
+          "食堂", "快餐", "烤肉", "拉面", "饺子", "粥", "盖浇饭", "卤味", "粉面",
+          "扫码点单", "土豆", "必胜客", "华莱士", "海底捞", "沙县", "黄焖鸡", "杨国福",
+          "臭豆腐", "月饼", "烤冷面", "手抓饼", "煎饼", "馄饨", "锅贴", "牛肉汤", "粉丝汤"
+        ]
+      }
+    },
+    {
+      "id": "grocery-convenience",
+      "category": "超市生鲜",
+      "subcategory": "便利店零食与生鲜",
+      "tags": ["日用", "零食"],
+      "when": {
+        "text_any": [
+          "盒马", "罗森", "LAWSON", "邻几", "壹度便利", "壹度品牌", "壹度股份",
+          "筑玛商贸", "Iamlingshi", "零食", "超市", "全家", "7-11", "711", "便利店",
+          "生鲜", "水果", "草莓", "果干", "胖小果", "黄桃", "百果园",
+          "永辉", "大润发", "沃尔玛", "山姆", "良品铺子", "三只松鼠",
+          "好想来", "赵一鸣", "零食很忙", "中科百货", "果园"
+        ]
+      }
+    },
+    {
+      "id": "campus-tuition",
+      "category": "校园生活",
+      "subcategory": "学费与学校缴费",
+      "tags": ["校园"],
+      "when": {
+        "text_any": ["开行助贷", "学费", "住宿费", "校园文化", "教务"]
+      }
+    },
+    {
+      "id": "campus-card-utilities",
+      "category": "校园生活",
+      "subcategory": "一卡通与宿舍水电",
+      "tags": ["校园"],
+      "when": {
+        "text_any": ["一卡通", "校园卡", "宿舍电费", "电表充值", "水费", "热水"]
+      }
+    },
+    {
+      "id": "campus-print-laundry",
+      "category": "校园生活",
+      "subcategory": "打印洗烘理发与生活服务",
+      "tags": ["校园"],
+      "when": {
+        "text_any": ["窝趣云打印", "随印通", "打印", "复印", "U净", "小净", "洗烘", "洗衣", "吹风机", "造型", "理发", "美发", "剪发"]
+      }
+    },
+    {
+      "id": "travel-rail",
+      "category": "差旅住宿",
+      "subcategory": "火车高铁",
+      "tags": ["差旅", "铁路"],
+      "when": {
+        "text_any": ["12306", "中铁网络", "中国铁路", "高铁", "火车票"]
+      }
+    },
+    {
+      "id": "travel-flight",
+      "category": "差旅住宿",
+      "subcategory": "机票航空",
+      "tags": ["差旅", "航空"],
+      "when": {
+        "text_any": ["航旅纵横", "机票", "航空", "东方航空", "南方航空", "中国国航", "春秋航空", "美程旅行社"]
+      }
+    },
+    {
+      "id": "travel-hotel",
+      "category": "差旅住宿",
+      "subcategory": "酒店住宿与旅行平台",
+      "tags": ["差旅", "住宿"],
+      "when": {
+        "text_any": ["亚朵", "汉庭", "全季", "如家", "宾馆", "酒店", "民宿", "同程旅行", "携程", "去哪儿", "飞猪"]
+      }
+    },
+    {
+      "id": "transport-ride",
+      "category": "交通出行",
+      "subcategory": "打车与网约车",
+      "tags": ["交通"],
+      "when": {
+        "text_any": ["滴滴", "高德打车", "曹操出行", "T3出行", "花小猪", "出租车", "网约车", "先乘后付"]
+      }
+    },
+    {
+      "id": "transport-bike-transit",
+      "category": "交通出行",
+      "subcategory": "单车公交高速与充电",
+      "tags": ["交通"],
+      "when": {
+        "text_any": ["哈啰", "青桔", "摩拜", "美团单车", "骑行", "地铁", "公交", "通卡", "高速公路", "ETC", "停车", "充电", "大卫充电", "好易充", "雅迪", "九号"]
+      }
+    },
+    {
+      "id": "medical-health",
+      "category": "医疗健康",
+      "subcategory": "医院门诊与购药",
+      "tags": ["医疗"],
+      "when": {
+        "text_any": ["医院", "门诊", "药房", "药店", "诊所", "体检", "挂号", "医疗", "口腔", "牙科", "医保"]
+      }
+    },
+    {
+      "id": "study-exam",
+      "category": "学习考试",
+      "subcategory": "考试报名与图书资料",
+      "tags": ["学习"],
+      "when": {
+        "text_any": ["考试院", "CET", "教资", "书店", "知行书店", "教材", "图书", "网课", "考研", "托福", "雅思", "论文"]
+      }
+    },
+    {
+      "id": "entertainment-games",
+      "category": "文体娱乐",
+      "subcategory": "游戏影音与休闲旅游",
+      "tags": ["娱乐"],
+      "when": {
+        "text_any": [
+          "腾讯计算机", "腾讯天游", "王者荣耀", "黄金令牌", "暴雪", "鹰角", "米哈游",
+          "Steam", "酷狗", "网易云音乐", "QQ音乐", "哔哩哔哩", "bilibili", "爱奇艺",
+          "优酷", "电影", "影院", "冰雪大世界", "娱乐服务", "台球", "健身", "羽毛球", "游泳", "赛事",
+          "智慧旅游", "门票", "景区", "博物馆"
+        ]
+      }
+    },
+    {
+      "id": "shopping-digital",
+      "category": "购物消费",
+      "subcategory": "数码电子与外设",
+      "tags": ["购物", "数码"],
+      "when": {
+        "text_any": ["Apple/苹果", "MacBook", "iPhone", "iPad", "苹果SE", "DDR5", "DDR4", "英睿达", "内存", "硬盘", "固态", "鼠标", "键盘", "罗技", "电池", "手机", "显示器", "支架", "网线", "VGA", "路由器", "耳机", "数据线", "充电头"]
+      }
+    },
+    {
+      "id": "telecom-cloud",
+      "category": "通讯与订阅",
+      "subcategory": "话费宽带与云服务",
+      "tags": ["通讯"],
+      "when": {
+        "text_any": ["中国移动", "中国联通", "中国电信", "话费", "流量", "宽带", "阿里云", "腾讯云", "京东云", "Cloudflare", "域名", "Apple.com/bill", "App Store", "iCloud", "iTunes"]
+      }
+    },
+    {
+      "id": "logistics-express",
+      "category": "快递物流",
+      "subcategory": "寄件与运费",
+      "tags": ["快递"],
+      "when": {
+        "text_any": ["顺丰", "菜鸟", "中通", "圆通", "韵达", "申通", "极兔", "邮政速递", "寄件费", "快递", "运费"]
+      }
+    },
+    {
+      "id": "shopping-secondhand",
+      "category": "购物消费",
+      "subcategory": "二手平台交易",
+      "tags": ["购物", "二手"],
+      "when": {
+        "text_any": ["闲鱼", "转转", "补差价"]
+      }
+    },
+    {
+      "id": "shopping-ecommerce",
+      "category": "购物消费",
+      "subcategory": "电商网购综合",
+      "tags": ["购物", "电商"],
+      "when": {
+        "text_any": ["拼多多", "京东", "淘宝", "天猫", "1688", "唯品会", "得物", "云闪付商城", "百货店", "商贸", "服饰", "鞋", "文具", "多肉", "盆栽", "全款交易"]
+      }
+    },
+    {
+      "id": "campus-ustc-other",
+      "category": "校园生活",
+      "subcategory": "校内其他缴费",
+      "tags": ["校园"],
+      "when": {
+        "text_any": ["中国科学技术大学", "中国科大", "统一公共支付平台"]
+      }
+    },
+    {
+      "id": "income-secondhand",
+      "category": "收入与奖助",
+      "subcategory": "二手回血与个人收入",
+      "tags": ["收入"],
+      "when": {"class_in": ["收入"]}
+    },
+    {
+      "id": "refund-general",
+      "category": "内部流转",
+      "subcategory": "交易退款",
+      "tags": ["退款"],
+      "when": {"class_in": ["退款"]}
+    },
+    {
+      "id": "reimb-registered-fallback",
+      "category": "科研与AI",
+      "subcategory": "已登记报销项",
+      "tags": ["报销"],
+      "when": {"class_in": ["已登记报销", "报销候选"]}
+    },
+    {
+      "id": "fallback-uncategorized",
+      "category": "未分类",
+      "subcategory": "待识别",
+      "tags": [],
+      "when": {}
+    }
+  ]
+}

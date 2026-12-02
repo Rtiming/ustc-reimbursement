@@ -1,0 +1,411 @@
+{
+  "schema": "flow-rules.v1",
+  "version": "5",
+  "note": "分类规则按顺序执行，第一条命中即定；流水处rules.local.json的classify规则排在这些之前，merchants、school_names等名单与这里合并。每次refresh按当前规则重算，人工定的分类不动；改规则后version加一，回执里记版本。",
+  "school_names": [
+    "中国科学技术大学",
+    "中国科学技术大学财务处",
+    "中国科大"
+  ],
+  "ecommerce_names": [
+    "京东",
+    "淘宝",
+    "天猫",
+    "拼多多",
+    "闲鱼",
+    "1688"
+  ],
+  "merchants": [
+    "北京煦衡科技有限公司",
+    "杭州深度求索",
+    "龙南市极坐标",
+    "如宝亿科"
+  ],
+  "merchant_exclude": [
+    "淘天物流",
+    "闲鱼",
+    "京东",
+    "淘宝",
+    "天猫",
+    "拼多多",
+    "美团",
+    "支付宝",
+    "财付通",
+    "中国科学技术大学",
+    "顺丰",
+    "1688"
+  ],
+  "classify": [
+    {
+      "id": "linked",
+      "class": "已登记报销",
+      "when": {
+        "linked": true
+      }
+    },
+    {
+      "id": "dup-leg",
+      "class": "资金扣款重复",
+      "when": {
+        "dup": true
+      }
+    },
+    {
+      "id": "refund",
+      "class": "退款",
+      "when": {
+        "kind_in": [
+          "退款"
+        ]
+      }
+    },
+    {
+      "id": "third-party-pay",
+      "class": "他人代付",
+      "when": {
+        "text_any": {
+          "fields": [
+            "funding_text",
+            "account_id"
+          ],
+          "words": [
+            "他人代付",
+            "ACC-THIRD-PARTY-PAY"
+          ]
+        }
+      }
+    },
+    {
+      "id": "repay",
+      "class": "还款",
+      "when": {
+        "kind_in": [
+          "还款"
+        ]
+      }
+    },
+    {
+      "id": "repay-text",
+      "class": "还款",
+      "when": {
+        "text_any": {
+          "fields": [
+            "counterparty",
+            "description",
+            "note"
+          ],
+          "words": [
+            "白条及金条",
+            "白条还款",
+            "花呗还款",
+            "花呗主动还款",
+            "信用卡还款",
+            "支付宝信贷业务待还款",
+            "支付宝-支付宝-还款",
+            "金融机构贷款还款",
+            "信贷还款"
+          ]
+        }
+      }
+    },
+    {
+      "id": "school-scholarship",
+      "class": "奖助学金",
+      "when": {
+        "direction_in": [
+          "收入"
+        ],
+        "counterparty_in": "school",
+        "text_any": {
+          "fields": [
+            "description",
+            "note"
+          ],
+          "words": [
+            "奖学金",
+            "助学金",
+            "困难补助",
+            "国家资助",
+            "励志奖"
+          ]
+        }
+      }
+    },
+    {
+      "id": "school-stipend",
+      "class": "劳务稿酬",
+      "when": {
+        "direction_in": [
+          "收入"
+        ],
+        "counterparty_in": "school",
+        "text_any": {
+          "fields": [
+            "description",
+            "note"
+          ],
+          "words": [
+            "劳务",
+            "稿酬",
+            "助研",
+            "助教",
+            "津贴"
+          ]
+        }
+      }
+    },
+    {
+      "id": "school-in",
+      "class": "报销到账",
+      "when": {
+        "direction_in": [
+          "收入"
+        ],
+        "counterparty_in": "school"
+      }
+    },
+    {
+      "id": "fund-invest",
+      "class": "投资理财",
+      "when": {
+        "text_any": {
+          "fields": [
+            "counterparty",
+            "description",
+            "note"
+          ],
+          "words": [
+            "基金销售",
+            "基金投资",
+            "基金申购",
+            "基金快赎",
+            "基金赎回",
+            "肯特瑞",
+            "小金库",
+            "腾安基金",
+            "蚂蚁（杭州）基金",
+            "理财申购",
+            "理财赎回",
+            "京东金融-平台商户",
+            "JD金融",
+            "易宝支付-理财",
+            "余额宝-收益",
+            "理财通-"
+          ]
+        }
+      }
+    },
+    {
+      "id": "wallet-move",
+      "class": "内部转账",
+      "when": {
+        "kind_in": [
+          "提现",
+          "充值"
+        ]
+      }
+    },
+    {
+      "id": "wealth-move",
+      "class": "内部转账",
+      "when": {
+        "text_any": {
+          "fields": [
+            "counterparty",
+            "description",
+            "note"
+          ],
+          "words": [
+            "微信零钱充值账户",
+            "支付宝小荷包",
+            "余额宝-单次转入",
+            "余额宝-转入",
+            "余额宝-转出",
+            "余额宝-自动转入",
+            "零钱通",
+            "理财通",
+            "转入零钱",
+            "零钱充值",
+            "自动转入",
+            "ATM取款",
+            "工银e钱包"
+          ]
+        }
+      }
+    },
+    {
+      "id": "wealth-nondir",
+      "class": "内部转账",
+      "when": {
+        "text_any": {
+          "fields": [
+            "counterparty",
+            "description",
+            "funding_text"
+          ],
+          "words": [
+            "余额宝",
+            "零钱通",
+            "理财通"
+          ]
+        },
+        "direction_in": [
+          "不计收支"
+        ]
+      }
+    },
+    {
+      "id": "to-self",
+      "class": "内部转账",
+      "when": {
+        "counterparty_in": "owner"
+      }
+    },
+    {
+      "id": "platform-fee",
+      "class": "个人",
+      "when": {
+        "text_any": {
+          "fields": [
+            "description"
+          ],
+          "words": [
+            "分账-",
+            "寄件费",
+            "闲鱼寄件"
+          ]
+        }
+      }
+    },
+    {
+      "id": "member",
+      "class": "成员结清",
+      "when": {
+        "kind_in": [
+          "转账"
+        ],
+        "counterparty_in": "members"
+      }
+    },
+    {
+      "id": "merchant",
+      "class": "报销候选",
+      "when": {
+        "direction_in": [
+          "支出"
+        ],
+        "counterparty_in": "merchants"
+      }
+    },
+    {
+      "id": "research-activity-candidate",
+      "class": "待判定",
+      "when": {
+        "direction_in": [
+          "支出"
+        ],
+        "text_any": {
+          "fields": [
+            "counterparty",
+            "description",
+            "note"
+          ],
+          "words": [
+            "RoboDK",
+            "RoboMaster",
+            "关节电机",
+            "Kimi-Vip",
+            "Kimi Vip",
+            "月之暗面",
+            "App Store & iTunes US",
+            "帆布袋定制",
+            "核院师生团建",
+            "海逸大酒店"
+          ]
+        }
+      }
+    },
+    {
+      "id": "ecommerce-big",
+      "class": "待判定",
+      "when": {
+        "direction_in": [
+          "支出"
+        ],
+        "counterparty_in": "ecommerce",
+        "amount_min": "100"
+      }
+    },
+    {
+      "id": "p2p-transfer",
+      "class": "亲友往来",
+      "when": {
+        "is_person_transfer": true
+      }
+    },
+    {
+      "id": "other-income",
+      "class": "收入",
+      "when": {
+        "direction_in": [
+          "收入"
+        ]
+      }
+    },
+    {
+      "id": "default",
+      "class": "个人",
+      "when": {}
+    }
+  ],
+  "report_classes": [
+    "报销候选",
+    "待判定",
+    "待确认"
+  ],
+  "school_status": [
+    {
+      "name_contains": "草稿",
+      "state": "已建草稿"
+    },
+    {
+      "name_contains": "撤销",
+      "state": "已撤销",
+      "issue": true
+    },
+    {
+      "name_contains": "取消",
+      "state": "已撤销",
+      "issue": true
+    },
+    {
+      "name_contains": "退回",
+      "state": "退回待改",
+      "issue": true
+    },
+    {
+      "name_contains": "挂起",
+      "state": "审批完成待付款",
+      "issue": true
+    },
+    {
+      "name_contains": "未支付完成",
+      "state": "待核付款"
+    },
+    {
+      "name_contains": "待支付完成",
+      "state": "待核付款"
+    },
+    {
+      "name_contains": "支付完成",
+      "state": "学校已付款"
+    },
+    {
+      "lc_finish": "T",
+      "state": "审批完成待付款"
+    },
+    {
+      "state": "审批中"
+    }
+  ]
+}
