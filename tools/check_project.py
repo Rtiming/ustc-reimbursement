@@ -145,14 +145,17 @@ def run_step(command, stream, *, cwd, env, timeout=180):
                 cleanup = {'ok': False, 'backend': 'posix_identity_unavailable'}
                 raise
         deadline = time.monotonic() + timeout
+        last_refresh = 0.0
         while True:
-            if not windows:
+            now = time.monotonic()
+            if not windows and (now - last_refresh) >= 0.25:
                 owner.refresh()
+                last_refresh = now
             value = process.poll()
             if value is not None:
                 code = value
                 break
-            if time.monotonic() >= deadline:
+            if now >= deadline:
                 code = 124
                 timed_out = True
                 stream.write(f'TimeoutExpired: 检查超过{timeout}秒\n')
@@ -179,13 +182,20 @@ def run_step(command, stream, *, cwd, env, timeout=180):
             'timed_out': timed_out, 'cleanup': cleanup}
 
 
-def commands(suite, python):
+def commands(suite, python, workers=None):
     modules = sorted(p.stem for p in (ROOT/'tests').glob('test_*.py')
                      if not p.stem.endswith('_mcp') and p.stem != 'test_assistant_smoke')
     compile_code = "import pathlib,py_compile;[py_compile.compile(str(p),doraise=True) for p in pathlib.Path('tools').glob('*.py')];[py_compile.compile(p,doraise=True) for p in ('assistant.py','reimburse.py')]"
-    tests = ['discover', '-s', 'tests'] if suite == 'all' else modules
-    steps = [('compile', [python, '-c', compile_code]), ('python', [python, '-m', 'unittest', *tests])]
-    steps.extend((p.stem, [shutil.which('node') or 'node', str(p)]) for p in sorted((ROOT/'tests').glob('test_*')) if p.suffix in {'.cjs', '.mjs'})
+    worker_args = ['--workers', str(workers)] if workers is not None else []
+    runner = str(ROOT/'tools/parallel_tests.py')
+    py_cmd = [python, runner, 'python', *worker_args, '--start-dir', 'tests']
+    if suite != 'all':
+        py_cmd.extend(modules)
+    steps = [('compile', [python, '-c', compile_code]), ('python', py_cmd)]
+    node_scripts = [str(p) for p in sorted((ROOT/'tests').glob('test_*')) if p.suffix in {'.cjs', '.mjs'}]
+    if node_scripts:
+        steps.append(('node_contracts', [python, runner, 'node', *worker_args,
+                                         '--node', shutil.which('node') or 'node', *node_scripts]))
     if suite == 'all':
         steps.append(('mcp_smoke', [python, str(ROOT/'tools/smoke_reimbursement_mcp.py')]))
     return steps
@@ -201,6 +211,16 @@ def step_timeout(value):
     return seconds
 
 
+def worker_count(value):
+    try:
+        count = int(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError('并行数须为1至32的整数') from None
+    if not 1 <= count <= 32:
+        raise argparse.ArgumentTypeError('并行数须为1至32的整数')
+    return count
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--suite', choices=['core', 'all'], default='all')
@@ -208,12 +228,14 @@ def main():
     parser.add_argument('--output-dir', type=Path, help='新建结果目录，不覆盖历史验证')
     parser.add_argument('--plan', action='store_true', help='只列命令，不执行')
     parser.add_argument('--keep-going', action='store_true', help='离线诊断时失败后继续独立检查；最终仍返回失败')
+    parser.add_argument('--workers', type=worker_count, default=None,
+                        help='Python单测与Node合同的并行worker数（1至32；默认自动按CPU核数上限8）')
     parser.add_argument('--step-timeout', type=step_timeout, default=300,
                         help='每组检查的时间预算（秒，1至1800，默认300）；完整Python套件已超过2000项，较慢Windows全量回归可显式给600')
     args = parser.parse_args()
     local = ROOT/'.local/mcp-venv'/('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
     python = str(Path(args.python).expanduser().absolute()) if args.python else str(local if local.exists() else Path(sys.executable))
-    todo = commands(args.suite, python)
+    todo = commands(args.suite, python, workers=args.workers) if args.workers is not None else commands(args.suite, python)
     if args.plan:
         print(json.dumps({'suite': args.suite, 'python': python, 'commands': todo,
                           'step_timeout_seconds': args.step_timeout, 'browser_access': False}, ensure_ascii=False))

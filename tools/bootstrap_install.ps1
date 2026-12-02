@@ -1,5 +1,6 @@
 ﻿# 仅在当前进程配置路径；不写注册表、不改PowerShell或浏览器安全设置。
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 # 使用.NET原生SHA256，避免子进程继承PowerShell 7模块路径后缺少Get-FileHash。
 function Get-ReimbursementSha([string]$path) {
     $stream = [IO.File]::OpenRead($path)
