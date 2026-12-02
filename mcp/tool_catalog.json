@@ -122,6 +122,512 @@
       }
     },
     {
+      "name": "reimbursement_flow_query",
+      "description": "读取最近刷新生成的白名单视图。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "view": {
+            "enum": [
+              "v_personal_spend",
+              "v_monthly_spend",
+              "v_cash_advance",
+              "v_claim_payee_balance",
+              "v_member_due",
+              "v_source_gaps",
+              "v_exceptions",
+              "v_yearly_spend",
+              "v_category_trend",
+              "v_merchant_stats",
+              "v_cashflow_monthly",
+              "v_reimb_aging",
+              "settlement_allocations",
+              "school_inflows"
+            ],
+            "title": "View",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "month": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Month"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Category"
+          },
+          "person": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person"
+          },
+          "limit": {
+            "default": 100,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "view"
+        ],
+        "title": "reimbursement_flow_queryArguments",
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "reimbursement_flow_queryDictOutput",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "reimbursement_flow_search",
+      "description": "按日期、金额及商户筛选流水。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "q": {
+            "default": "",
+            "title": "Q",
+            "type": "string"
+          },
+          "date_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date From"
+          },
+          "date_to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date To"
+          },
+          "min_amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Min Amount"
+          },
+          "max_amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Amount"
+          },
+          "classification": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Classification"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Category"
+          },
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Account"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Channel"
+          },
+          "merchant": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Merchant"
+          },
+          "include_duplicates": {
+            "default": false,
+            "title": "Include Duplicates",
+            "type": "boolean"
+          },
+          "limit": {
+            "default": 50,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "reimbursement_flow_searchArguments",
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "reimbursement_flow_searchDictOutput",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "reimbursement_flow_trace",
+      "description": "按编号反查流水、费用和银行分配。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "reimbursement_flow_traceArguments",
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "reimbursement_flow_traceDictOutput",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "reimbursement_flow_overview",
+      "description": "查看消费汇总、审计、覆盖、解析配置或待核提案。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "section": {
+            "default": "summary",
+            "enum": [
+              "summary",
+              "status",
+              "audit",
+              "coverage",
+              "insights",
+              "school_inflows",
+              "ai_reconcile",
+              "parsers",
+              "reclassify"
+            ],
+            "title": "Section",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Year"
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "As Of"
+          },
+          "person": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person"
+          },
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Case Id"
+          },
+          "fund": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fund"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "State"
+          },
+          "items": {
+            "default": false,
+            "title": "Items",
+            "type": "boolean"
+          }
+        },
+        "title": "reimbursement_flow_overviewArguments",
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "reimbursement_flow_overviewDictOutput",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "reimbursement_flow_index_query",
+      "description": "查询本地凭证索引、关系图和凭证缺项。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "default": "search",
+            "enum": [
+              "search",
+              "graph",
+              "evidence_audit"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "q": {
+            "default": "",
+            "title": "Q",
+            "type": "string"
+          },
+          "ref": {
+            "default": "",
+            "title": "Ref",
+            "type": "string"
+          },
+          "entity_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Entity Type"
+          },
+          "limit": {
+            "default": 50,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "max_hops": {
+            "default": 2,
+            "title": "Max Hops",
+            "type": "integer"
+          }
+        },
+        "title": "reimbursement_flow_index_queryArguments",
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "reimbursement_flow_index_queryDictOutput",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "reimbursement_capabilities",
       "description": "不知道从哪里开始先调用。business选择财务业务及待适配路线；材料/规范/OCR/业务导航仅离线发现，不探测用户浏览器资料；财务/导出才检查正式桥接线。均不启动浏览器或改写单据。",
       "inputSchema": {
@@ -130,6 +636,7 @@
           "intent": {
             "default": "materials",
             "enum": [
+              "flow",
               "materials",
               "review",
               "rules",
@@ -2113,6 +2620,7 @@
           "topic": {
             "default": "start",
             "enum": [
+              "flow",
               "review",
               "quickstart",
               "start",
@@ -4402,7 +4910,7 @@
     },
     {
       "name": "reimbursement_correction",
-      "description": "退回原单续编及逐票拆分。returned-*用空plan：prepare核本人拒绝原单；open引用prepare；学校明确确认后confirm引用原open；recover只读原marker。同号草稿独立回读后才更新本地流程标记，不新建、不审批。专项拆分plan含原件SHA、GUID、人员、往返用途、经费与限额，仍须独立verify/ack-write。",
+      "description": "退回原单续编及逐票拆分。returned-*用空plan：prepare核本人拒绝(-3/578)或尚未审批申请人508节点(-2/508)原单；open引用prepare（存在活跃流程实例时同步执行W71修改关闭流程）；学校明确确认后confirm引用原open；recover只读原marker。同号草稿（及-2/508的待审清空）独立回读后才更新本地流程标记，不新建、不审批。专项拆分plan含原件SHA、GUID、人员、往返用途、经费与限额，仍须独立verify/ack-write。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -4574,7 +5082,7 @@
     },
     {
       "name": "reimbursement_submission",
-      "description": "inspect/options已接固定HTTP：完整合同/打印及其他辅助证据分组，保存后新的inspect再ack-write；无点击回退。其他流程写节点仍按迁移表核对。按本案明确授权逐步办理同号单据；applicant-agree另须applicant_agreement_authorized、意见同意及当前账号，限申请人508节点；验证码留现场，不代领导审批或付款。",
+      "description": "inspect/options已接固定HTTP：完整合同/打印及其他辅助证据分组，保存后新的inspect再ack-write；无点击回退。其他流程写节点仍按迁移表核对。按本案明确授权逐步办理同号单据；applicant-agree/applicant-reject另须各自逐单SHA授权、明确意见（同意或拒绝及reject_reason）及当前账号，限申请人508节点；验证码留现场，不代领导审批或付款。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -4616,6 +5124,7 @@
               "promise",
               "department",
               "applicant-agree",
+              "applicant-reject",
               "workflow-inspect",
               "applicant-prepare",
               "workflow-readback",
@@ -5831,6 +6340,21 @@
     },
     "reimbursement_finance_feedback": {
       "method": "finance_feedback"
+    },
+    "reimbursement_flow_index_query": {
+      "method": "flow_index_query"
+    },
+    "reimbursement_flow_overview": {
+      "method": "flow_overview"
+    },
+    "reimbursement_flow_query": {
+      "method": "flow_query"
+    },
+    "reimbursement_flow_search": {
+      "method": "flow_search"
+    },
+    "reimbursement_flow_trace": {
+      "method": "flow_trace"
     },
     "reimbursement_guide": {
       "method": "guide"

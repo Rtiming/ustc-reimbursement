@@ -47,6 +47,27 @@ def grouping_depth(value):
     return int(value)
 
 
+def wait_for_job(service, request, first, seconds, *, poll=2.0, sleep=None, clock=None):
+    """enqueue返回job_id后轮询result直到结束；超时只报告当前状态，不重放、不取消原任务。"""
+    import time
+    sleep = sleep or time.sleep
+    clock = clock or time.monotonic
+    if (not isinstance(request, dict) or request.get('method') != 'enqueue' or not isinstance(first, dict)
+            or not first.get('job_id') or seconds is None or seconds <= 0):
+        return first
+    query = {'method': 'result', 'params': {'case_id': request['params']['case_id'], 'job_id': first['job_id']}}
+    deadline = clock() + seconds
+    current = first
+    while True:
+        current = dispatch_request(service, query)
+        if not isinstance(current, dict) or current.get('status') not in ('queued', 'running'):
+            return current
+        if clock() >= deadline:
+            return {**current, 'wait_timed_out': True,
+                    'next': '任务仍在进行；稍后用result查询同一job_id，不要重新enqueue'}
+        sleep(poll)
+
+
 def main():
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
@@ -57,6 +78,8 @@ def main():
     ap.add_argument('--window-id', help='与当前后台标签同次inventory核实的窗口ID')
     ap.add_argument('--native-only-isolation', action='store_true',
                     help='原生通道自洽隔离：不用AppleEvent证明旧标签已关闭，只绑定本次原生标签并记录AE关闭状态不可证')
+    ap.add_argument('--bind-live', action='store_true',
+                    help='Mac原生桥：按本次inventory自动取命名空间，按请求tab_id定位窗口（等同手写--tab-namespace/--window-id）')
     ap.add_argument('--legacy-ae-tab-proof', action='store_true',
                     help='仅Mac后台通道遗留外案隔离：额外读取原AppleEvent完整标签属性，不切换业务通道')
     sub = ap.add_subparsers(dest='command', required=True)
@@ -114,11 +137,15 @@ def main():
     c = sub.add_parser('call', help='标准JSON请求：method和params；stdout仅JSON结果')
     c.add_argument('--input', type=Path, required=True, help='UTF-8请求文件，或用 - 从标准输入读取')
     c.add_argument('--material-root', action='append')
+    c.add_argument('--wait', type=float, metavar='SECONDS',
+                   help='enqueue后等待任务结束再输出result（最多SECONDS秒）；只轮询result，不重放任务')
     remote_call = sub.add_parser('remote', help='从当前设备调用已登记的Windows或Mac报销工具')
     remote_call.add_argument('target', choices=['windows', 'mac'])
     remote_call.add_argument('--input', type=Path, help='正式JSON请求文件，- 表示标准输入；省略时查询财务能力')
     remote_call.add_argument('--timeout', type=int, help='本次等待回执的最大秒数，默认随业务运行')
     remote_call.add_argument('--windows-receiver', action='store_true', help=argparse.SUPPRESS)
+    flow = sub.add_parser('flow', add_help=False, help='个人消费与报销流水账本')
+    flow.add_argument('rest', nargs=argparse.REMAINDER)
     bills = sub.add_parser('bills', add_help=False, help='按账号批量导出审批单（export）或把挂单存Excel（pending），参数同finance_bill_batch')
     bills.add_argument('rest', nargs=argparse.REMAINDER)
     if (Path(__file__).resolve().parent/'tools/remote_update.py').is_file():
@@ -171,7 +198,16 @@ def main():
     m.add_argument('--execute', action='store_true')
     m.add_argument('--create-case', action='store_true')
     m.add_argument('--material-root', action='append')
-    args = ap.parse_args()
+    # REMAINDER遇到首个以短横开头的参数会先触发外层解析，先确定子命令再透传。
+    if sys.argv[1:2] == ['flow']:
+        args = ap.parse_args(['flow'])
+        args.rest = sys.argv[2:]
+    else:
+        args = ap.parse_args()
+    if args.command == 'flow':
+        from flow_ledger.cli import main as flow_main
+
+        return flow_main(args.rest)
     if args.command == 'remote':
         from remote_call import call_remote, read_request
         request = read_request(args.input) if args.input else {'method': 'capabilities', 'params': {'intent': 'finance'}}
@@ -186,6 +222,10 @@ def main():
         return code
     if getattr(args, 'native_only_isolation', False):
         os.environ['REIMBURSEMENT_NATIVE_ONLY_ISOLATION'] = '1'
+    if args.bind_live and (args.tab_namespace or args.window_id or args.browser_backend not in (None, 'edge_native_messaging')):
+        ap.error('--bind-live自动取命名空间与窗口，不再手写--tab-namespace/--window-id或选其他通道')
+    if args.bind_live and (args.command != 'call' or sys.platform != 'darwin'):
+        ap.error('--bind-live只用于Mac上的call请求')
     if args.browser_backend:
         os.environ['REIMBURSEMENT_EDGE_BACKEND'] = args.browser_backend
     if args.tab_namespace:
@@ -301,7 +341,18 @@ def main():
         # Windows PowerShell的UTF-8文件可带BOM；只在用户请求边界去除标记。
         from remote_call import read_request
         request = read_request(args.input)
-        r = dispatch_request(AssistantService(material_roots=args.material_root), request)
+        if args.bind_live:
+            from live_bridge_binding import live_binding
+            bound = live_binding(request)
+            os.environ['REIMBURSEMENT_EDGE_BACKEND'] = bound['backend']
+            os.environ['REIMBURSEMENT_EDGE_TAB_NAMESPACE'] = bound['tab_namespace']
+            os.environ['REIMBURSEMENT_EDGE_WINDOW_ID'] = bound['window_id']
+        service = AssistantService(material_roots=args.material_root)
+        r = dispatch_request(service, request)
+        if args.wait is not None:
+            r = wait_for_job(service, request, r, args.wait)
+        if args.bind_live and isinstance(r, dict):
+            r['live_binding'] = bound
     if args.command == 'workflow' and r.get('report_path') and not args.full_output:
         # The complete immutable run report is already on disk. Avoid emitting
         # every source and native receipt twice into the caller's context/log.

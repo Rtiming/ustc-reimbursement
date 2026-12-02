@@ -28,9 +28,9 @@ def describe():
             'native_amount_entry':'expense_amount inspect → open → inspect → ACK staged → save → inspect → ACK saved; recover original marker only',
             'native_amount_limits':'daily 20-digit complete per-group reduction; original-source SHA; native init/persistence refresh; W276 requires explicit full approved-funding leaf allocation and independent tree readback; eligibility-bound splits use correction',
             'native_split_entry':'correction inspect/apply/verify/recover; native_keys and source-backed two-funding special travel policy only',
-            'native_returned_entry':'correction returned-prepare/open/confirm/recover; own rejected daily original, same serial and invoices, independent draft readback; no approval',
+            'native_returned_entry':'correction returned-prepare/open/confirm/recover; own rejected (-3/578) or unapproved applicant-508 (-2/508) daily original, same serial and invoices, close-workflow and independent draft/queue readback; no approval',
             'native_remuneration_entry':'access remuneration-inspect/lookup-person/add-person/create-claim/save/readback/recover; normal single-month student pay only; create requires bind-serial',
-            'native_workflow_entry':'submission workflow-inspect/next/promise/department/workflow-readback/workflow-recover/applicant-prepare; exact promise hash and scoped authorization; no final applicant approval or SMS',
+            'native_workflow_entry':'submission workflow-inspect/next/promise/department/workflow-readback/workflow-recover/applicant-prepare; exact promise hash and scoped authorization; applicant-agree/applicant-reject preserve school SMS gate',
             'native_nonvat_entry':'invoice nonvat-inspect/save/readback/recover/select; original receipt SHA and native GUID, no invented VAT number',
             'native_allowance_entry':'ticketed domestic: native_bill_type=2 then domestic-allowance-inspect, domestic-travel-add-prepare/save/recover, domestic-allowance-edit-prepare/save/recover, domestic-allowance-finalize; standalone allowance-inspect/prepare/create/readback/recover requires explicit separate-claim source',
             'native_draft_cancellation':'draft-cancel-prepare/cancel/recover; explicit same-case serial/amount/source, own unsubmitted draft, complete invoice release readback; originals and history preserved',
@@ -52,7 +52,7 @@ def check_dispatch(request):
                      'invoice_retry', 'invoice_edit', 'expense_amount'} and execute:
         from finance_native_stage import STAGES
         from finance_options import STAGE as OPTIONS_STAGE
-        blocked = not (operation == 'stage' and p.get('stage') in (*STAGES,OPTIONS_STAGE) or operation=='invoice' and action in {'upload','upload-resume','upload-release','upload-recognize','upload-recognize-resume','upload-recover-recognition','create-draft','resume-draft','nonvat-save','nonvat-select','allowance-create','draft-cancel','domestic-travel-add-save','domestic-allowance-edit-save'} or operation=='submission'and action in {'options','next','promise','department','applicant-agree','applicant-refresh','applicant-documents'})
+        blocked = not (operation == 'stage' and p.get('stage') in (*STAGES,OPTIONS_STAGE) or operation=='invoice' and action in {'upload','upload-resume','upload-release','upload-recognize','upload-recognize-resume','upload-recover-recognition','create-draft','resume-draft','nonvat-save','nonvat-select','allowance-create','draft-cancel','domestic-travel-add-save','domestic-allowance-edit-save'} or operation=='submission'and action in {'options','next','promise','department','applicant-agree','applicant-reject','applicant-refresh','applicant-documents'})
     if operation=='invoice_selection' and execute:
         from finance_native_selection import native_plan_request
         blocked=not native_plan_request(request)

@@ -99,46 +99,58 @@ class NativeSessions:
         return {**snapshot, 'session_tabs': [row for row in snapshot['session_tabs'] if row['tab_id'] == tab_id]}
 
     def portal(self, snapshot, row, account, name, *, navigate):
+        """门户页只读不导航：只读检查走页内契约；进入子系统由扩展另开后台标签，门户标签原样保留。"""
         from edge_runtime import browser_lock
         from finance_page_contracts import portal_contract, portal_source
         config = portal_contract(name)
-        source = portal_source(name, navigate=navigate, expected_userid=account.userid)
         tab_id = row['tab_id']
         options = {'expected_window_id': row['window_id']}
         if sys.platform == 'darwin':
             options['tab_id_namespace'] = snapshot['tab_id_namespace']
         else:
             options['expected_epoch'] = snapshot['epoch']
+        if not navigate:
+            source = portal_source(name, navigate=False, expected_userid=account.userid)
+            with browser_lock():
+                value = self.bridge.evaluate(source, tab_id, access=True, timeout=6, **options)
+            return json.loads(value)
+        from finance_portal_entry import open_entry
         with browser_lock():
-            value = self.bridge.evaluate(source, tab_id, access=True, timeout=6, **options)
-        result = json.loads(value)
-        if not navigate or result['state'] != 'finance_entry_opened':
-            return result
+            result = open_entry(self.bridge, tab_id, name, expected_userid=account.userid, binding=options)
+        if result['state'] != 'finance_entry_opened':
+            return {**result, 'tab_id': tab_id, 'portal_tab_id': tab_id}
+        new_tab = result['new_tab_id']
+        result = {**result, 'portal_tab_id': tab_id}
+        portal_path = config['origin'] + config['path']
+        landing = config['origin'] + config['entry']['landing_path']
         deadline = time.monotonic() + 12
         current = None
         while time.monotonic() < deadline:
             fresh = self.inventory()
             if fresh['epoch'] != snapshot['epoch']:
-                raise ValueError('门户导航后桥连接身份变化，保留原页')
-            subset = self.subinventory(fresh, tab_id)
+                raise ValueError('门户另开标签后桥连接身份变化，保留原页')
+            portal_now = next((r for r in fresh['session_tabs'] if r['tab_id'] == tab_id), None)
+            result['portal_preserved'] = bool(portal_now and portal_now['window_id'] == row['window_id']
+                                              and portal_now['path'] == portal_path)
+            subset = self.subinventory(fresh, new_tab)
             current = next(iter(subset['session_tabs']), None)
-            if not current or current['window_id'] != row['window_id']:
-                raise ValueError('门户导航后原标签或窗口变化')
-            if current['loading'] is False:
+            if current and current['window_id'] != row['window_id']:
+                raise ValueError('另开的入口标签窗口变化，保留原页')
+            if current and current['loading'] is False:
                 path = current['path']
-                if path == config['origin'] + config['entry']['landing_path']:
+                if path == landing:
                     observed = self.inspect(subset, account)[0]
-                    if observed.get('identity_verified') or observed.get('http_status') in (401,403,404):
+                    if observed.get('identity_verified') or observed.get('http_status') in (401, 403, 404):
                         valid = observed['userid'] == account.userid and (
                             observed.get('reusable') if name == '智能报销' else observed['identity_verified'])
                         return {**result, 'state': 'ready' if valid else 'target_account_or_backend_unverified',
-                                'landing_path': path, 'tab_id': tab_id, 'verified_userid':
+                                'landing_path': path, 'tab_id': new_tab, 'verified_userid':
                                 account.userid if valid else None}
                 elif path in {'https://id.ustc.edu.cn/cas/login', config['origin']+'/YBX/login.html'}:
-                    return {**result, 'state':'portal_session_expired', 'landing_path':path, 'tab_id':tab_id}
+                    return {**result, 'state': 'portal_session_expired', 'landing_path': path, 'tab_id': new_tab}
             time.sleep(.25)
-        return {**result, 'state':'portal_landing_unconfirmed', 'tab_id':tab_id,
-                'landing_path':current['path'] if current else None}
+        return {**result, 'state': 'portal_landing_unconfirmed', 'tab_id': new_tab,
+                'landing_path': current['path'] if current else None}
 
     def page_error(self, snapshot, row):
         from edge_runtime import browser_lock
@@ -287,11 +299,14 @@ def classify(rows, account, *, protected=(), unbound=False, waiting=(), keep_tab
             if row is not keep and row['classification'] == 'valid':
                 row.update(reusable=False, classification='invalid', reason='同账号同上下文重复页')
     selected = select_reusable(rows, account)
-    if selected:
-        for row in rows:
-            if (row['page_type'] == 'finance-portal' and row.get('identity_verified')
-                    and row['userid'] == account.userid and row.get('reason') == '后端有效性未确认'):
-                row.update(classification='invalid', reason='同账号已有可用智能报销页')
+    # D0021：同账号已核实的门户留一个作会话恢复锚点（D0009第2级要从它另开标签重进），多出来的才关。
+    anchors = [row for row in rows if row['page_type'] == 'finance-portal' and row.get('identity_verified')
+               and row['userid'] == account.userid and row.get('reason') == '后端有效性未确认']
+    for index, row in enumerate(anchors):
+        if index == 0:
+            row.update(classification='protected', reason='同账号门户，留作会话恢复锚点')
+        elif selected:
+            row.update(classification='invalid', reason='同账号重复门户页')
     # 优先保留当前草稿上下文，其后才是空白入口和设备登记偏好。
     candidates = [row for row in rows if row['reusable'] and row.get('serial')]
     return select_reusable(candidates, account) or select_reusable(rows, account)
@@ -411,14 +426,22 @@ def tidy(service, account, output, *, case_id=None, probe_only=False, if_needed=
                 sources.sort(key=lambda row: not row.get('identity_verified'))
                 portal_intent = read_json(portal_pending) if portal_pending.exists() else {}
                 if portal_intent and portal_intent.get('epoch') == before['epoch']:
-                    unresolved = next((row for row in rows if row['tab_id'] == portal_intent.get('tab_id')), None)
-                    if unresolved and (unresolved['page_type'] == 'finance-portal' or unresolved.get('loading')):
-                        raise ValueError('原门户导航结果未核实，保留原意图')
+                    if 'tabs_before' in portal_intent:
+                        # 另开标签的意图：门户本身不动，只核对之后新出现的标签。
+                        opened = [row for row in rows if row['tab_id'] not in set(portal_intent['tabs_before'])]
+                        if any(row.get('loading') or not (row.get('identity_verified') and row.get('userid') == account.userid)
+                               for row in opened):
+                            raise ValueError('门户另开的标签结果未核实，保留原意图')
+                        portal_pending.unlink(missing_ok=True)
+                    else:
+                        unresolved = next((row for row in rows if row['tab_id'] == portal_intent.get('tab_id')), None)
+                        if unresolved and (unresolved['page_type'] == 'finance-portal' or unresolved.get('loading')):
+                            raise ValueError('原门户导航结果未核实，保留原意图')
                 if sources and not intent:
                     source = sources[0]
                     report['portal_attempt'] = {'tab_id':source['tab_id'], 'state':'navigation_intent'}
                     atomic_json(portal_pending, {'tab_id': source['tab_id'], 'epoch': before['epoch'],
-                                                 'receipt': str(output)})
+                                                 'receipt': str(output), 'tabs_before': sorted(before['all_tab_ids'])})
                     atomic_json(output, report)
                     result = port.portal(before, source, account, '智能报销', navigate=True)
                     report['portal_attempt'] = {'tab_id':source['tab_id'], **result}

@@ -13,7 +13,9 @@ def rejected_before_dispatch(saved):
     b=saved.get('result',{})
     return (saved.get('phase')=='script_completed' and b.get('ok') is False
             and b.get('state')=='rejected_before_dispatch'
-            and b.get('error') in {'WORKFLOW_API_OPTIONS_NOT_SAVED','WORKFLOW_API_REQUIRED_FIELDS_NOT_SAVED_OR_SPECIAL_PROOF_REQUIRED','WORKFLOW_API_NATIVE_WORKFLOW_COMMENT_MISSING','WORKFLOW_API_DEPARTMENT_CANDIDATE_NOT_UNIQUE'}
+            and b.get('error') in {'WORKFLOW_API_OPTIONS_NOT_SAVED','WORKFLOW_API_REQUIRED_FIELDS_NOT_SAVED_OR_SPECIAL_PROOF_REQUIRED','WORKFLOW_API_NATIVE_WORKFLOW_COMMENT_MISSING','WORKFLOW_API_DEPARTMENT_CANDIDATE_NOT_UNIQUE',
+                              # 承诺书SHA未随计划确认：页面在发起前停止，仅做过只读查询
+                              'WORKFLOW_API_EXACT_PROMISE_ACKNOWLEDGEMENT_REQUIRED'}
             and b.get('system_write') is False and b.get('save_dispatched') is False
             and b.get('steps')==[] and b.get('requests')==[])
 
@@ -135,6 +137,15 @@ def workflow_options_match(original, effective=None):
     )
 
 
+def require_promise_acknowledgement(plan,next_prepare):
+    """学校要求报销承诺书时，发起前核对计划已确认同一份承诺书；缺了直接停在本地，不派发、不留pending。"""
+    r=next_prepare.get('result',next_prepare)
+    required=r.get('environment',{}).get('0-Is_ChengNuoShu')=='Y'
+    expected=r.get('promise_sha256')
+    if required and plan.get('promise_sha256')!=expected:
+        raise ValueError(f'本单有报销承诺书：确认后在计划里加promise_sha256={expected}再发起（取自原next任务的读取）')
+
+
 def command(service,request,folder):
     from finance_http import source
     from finance_options import resolve_options
@@ -190,6 +201,7 @@ def command(service,request,folder):
             if any(saved.get(k)!=original.get(k)for k in ['script','source_sha256','tab_id','result_marker']):raise ValueError('接续恢复原脚本身份不同')
         else:saved_ref=ref(receipt)
         proof={'input':ref(old/'native-workflow-input.json'),'prepare':ref(old/'native-workflow-prepare.json'),'receipt':saved_ref};updates,messages=next_context(proof,c)
+        if action=='promise':require_promise_acknowledgement(plan,read(old/'native-workflow-prepare.json'))
         c.update(next_proof=proof,next_context=updates,next_messages=messages,next_verified=True)
     elif action=='workflow-readback':
         receipt,_,_=service._typed_case_artifact(request['case_id'],p.get('job_id'),p.get('artifact_id'),'submission',sorted(WRITES));old=service.job_folder(request['case_id'],p['job_id']);original=read(old/'native-workflow-input.json')

@@ -1,0 +1,59 @@
+{
+  "schema": "flow-parser-profile.v1",
+  "name": "cmb_credit_eml",
+  "version": "1",
+  "verification_status": "synthetic_ready",
+  "format": "table",
+  "channel": "银行直付",
+  "institution": "CMB",
+  "institution_name": "招商银行",
+  "account_kind": "信用卡",
+  "kind": "信用卡电子账单",
+  "formats": [
+    "csv",
+    "xlsx"
+  ],
+  "detect": {
+    "any_line_contains": [
+      "招商银行信用卡电子账单（支出为负）\n记账日,交易日,交易摘要,人民币金额,卡号末四位",
+      "招商银行信用卡电子账单\n记账日,交易日,交易摘要,人民币金额,卡号末四位,收支方向"
+    ]
+  },
+  "header": {
+    "required": [
+      "occurred_at",
+      "note",
+      "description",
+      "amount",
+      "funding_text"
+    ]
+  },
+  "columns": {
+    "occurred_at": [
+      "记账日"
+    ],
+    "note": [
+      "交易日"
+    ],
+    "description": [
+      "交易摘要"
+    ],
+    "amount": [
+      "人民币金额"
+    ],
+    "funding_text": [
+      "卡号末四位"
+    ],
+    "direction": [
+      "收支方向"
+    ]
+  },
+  "direction_map": {
+    "支出": "支出",
+    "收入": "收入",
+    "借": "支出",
+    "贷": "收入"
+  },
+  "time_basis": "记账日",
+  "note": "接受电子账单导出的CSV或XLSX附件，邮件HTML正文尚未适配。合成表格约定无方向列时支出负数、入账正数。其他符号口径须先转换。"
+}

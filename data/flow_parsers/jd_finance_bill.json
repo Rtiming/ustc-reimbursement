@@ -1,0 +1,47 @@
+{
+  "schema": "flow-parser-profile.v1",
+  "name": "jd_finance_bill",
+  "version": "1",
+  "verification_status": "synthetic_ready",
+  "channel": "京东支付",
+  "kind": "账单导出",
+  "formats": ["csv", "xlsx"],
+  "encodings": ["utf-8-sig", "gb18030"],
+  "detect": {
+    "any_line_contains": ["京东金融账单", "京东交易流水", "交易说明,金额,收/付款方式"]
+  },
+  "header": {
+    "required": ["occurred_at", "amount"]
+  },
+  "columns": {
+    "occurred_at": ["交易时间"],
+    "counterparty": ["商户名称", "交易对方"],
+    "description": ["交易说明", "商品说明"],
+    "amount": ["金额"],
+    "funding_text": ["收/付款方式", "支付方式"],
+    "status": ["交易状态"],
+    "direction": ["收/支"],
+    "kind_text": ["交易分类", "交易类型"],
+    "txn_ref": ["交易订单号", "交易号"],
+    "merchant_order_ref": ["商家订单号", "商户订单号"],
+    "note": ["备注"]
+  },
+  "direction_map": {
+    "支出": "支出",
+    "收入": "收入",
+    "不计收支": "不计收支",
+    "*": "不计收支"
+  },
+  "skip_status": ["交易关闭", "交易失败", "等待付款", "已取消"],
+  "kind_rules": [
+    {"field": "kind_text", "contains": "退款", "kind": "退款"},
+    {"field": "status", "contains": "退款", "kind": "退款"},
+    {"field": "description", "contains": "白条还款", "kind": "还款"},
+    {"field": "description", "contains": "还款", "kind": "还款"},
+    {"field": "kind_text", "contains": "转账", "kind": "转账"},
+    {"field": "kind_text", "contains": "充值", "kind": "充值"},
+    {"field": "kind_text", "contains": "提现", "kind": "提现"}
+  ],
+  "time_basis": "交易时间",
+  "timezone": "+08:00"
+}

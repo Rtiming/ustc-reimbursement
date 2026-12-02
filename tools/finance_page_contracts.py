@@ -30,7 +30,7 @@ WINDOWS = {
                  'department_definition_sha256':'1166','applicant_definition_sha256':'76'},
 }
 APPLICANT_CALLBACKS = {
-    'verification_guard':'before_sp_yzm','agreement_guard':'before_lc_agree',
+    'verification_guard':'before_sp_yzm','agreement_guard':'before_lc_agree','reject_guard':'before_lc_reject',
     'page_open_external':'jQuery.page.openExternal','verification_callback':'yzm_jy_1362',
     'context_set_data':'jQuery.UC.setData','generate_command':'jQuery.page.btn.generateCmd',
     'open_sign':'jQuery.openSign','pdf_compensation':'lcpdf_blnew','button_engine':'jQuery.button.btnClickFunc',

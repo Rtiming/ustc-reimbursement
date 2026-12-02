@@ -18,7 +18,7 @@ def capabilities(intent='materials'):
     from finance_transport_policy import describe
     if intent not in CAPABILITY_INTENTS:
         raise GuidanceError('unknown_intent', 'intent须为'+'、'.join(CAPABILITY_INTENTS))
-    if intent in {'materials', 'review', 'rules', 'ocr', 'business'}:
+    if intent in {'flow', 'materials', 'review', 'rules', 'ocr', 'business'}:
         # 离线工作不需要用户浏览器注册、主目录资料或运行中的财务请求。
         platform = {'os': sys.platform, 'backend': 'not_probed', 'bridge_connected': None,
                     'registration_checked': False, 'bridge_status_checked': False,
@@ -29,6 +29,8 @@ def capabilities(intent='materials'):
         platform = platform_capabilities()
     blocked = platform['backend'] == 'unsupported' or (platform['os'] == 'win32' and not platform['bridge_connected'])
     next_steps = {
+        'flow': {'tool': 'reimbursement_guide', 'arguments': {'topic': 'flow'},
+                 'reason': '先查看流水查询、追溯与月度覆盖的参数，再读取本机台账'},
         'business': {'tool': 'reimbursement_services', 'arguments': {},
                      'reason': '按关键词和目的查询业务、选择案件，再交给原正式工具办理；离线路由不探测浏览器或授权财务操作'},
         'review': {'tool': 'reimbursement_material_review', 'arguments': {'action':'list'}, 'reason':'查找本机已登记反馈台，选定workspace后open；未登记的已有工作台先register'},

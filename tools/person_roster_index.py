@@ -1,6 +1,7 @@
 """已有名册的可重建姓名/编号索引；不采集、不推断同名者为同一人。"""
 from __future__ import annotations
 
+from contextlib import closing
 import csv
 import hashlib
 import json
@@ -34,28 +35,29 @@ def build(source, output_root):
     temp = Path(name)
     count = 0
     try:
-        with sqlite3.connect(temp) as db:
-            db.execute('CREATE TABLE people (student_id TEXT NOT NULL, name TEXT NOT NULL, name_key TEXT NOT NULL, id_key TEXT NOT NULL, csv_row INTEGER PRIMARY KEY, name_cell TEXT NOT NULL, id_cell TEXT NOT NULL, organization TEXT, grade TEXT, account_type TEXT, status TEXT, deletion_flag TEXT)')
-            with source.open(encoding='utf-8-sig', newline='') as stream:
-                reader = csv.DictReader(stream)
-                headers = reader.fieldnames or []
-                if len(headers) != len(set(headers)) or not {'姓名', '学号'}.issubset(headers):
-                    raise ValueError('名册须有唯一姓名和学号表头')
-                from search_spreadsheets import column_name
-                name_col = column_name(headers.index('姓名') + 1)
-                id_col = column_name(headers.index('学号') + 1)
-                for number, row in enumerate(reader, 2):
-                    if None in row or any(v is None for v in row.values()):
-                        raise ValueError('CSV列数与表头不符')
-                    db.execute('INSERT INTO people VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-                               (row['学号'], row['姓名'], row['姓名'].strip(), row['学号'].strip(), number,
-                                name_col + str(number), id_col + str(number), *(row.get(k, '') for k in CSV_FIELDS)))
-                    count += 1
-            db.execute('CREATE INDEX by_name ON people(name_key)')
-            db.execute('CREATE INDEX by_id ON people(id_key)')
-            unique_ids = db.execute('SELECT count(DISTINCT student_id) FROM people').fetchone()[0]
-            if db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
-                raise ValueError('名册索引完整性检查未通过')
+        with closing(sqlite3.connect(temp)) as db:
+            with db:
+                db.execute('CREATE TABLE people (student_id TEXT NOT NULL, name TEXT NOT NULL, name_key TEXT NOT NULL, id_key TEXT NOT NULL, csv_row INTEGER PRIMARY KEY, name_cell TEXT NOT NULL, id_cell TEXT NOT NULL, organization TEXT, grade TEXT, account_type TEXT, status TEXT, deletion_flag TEXT)')
+                with source.open(encoding='utf-8-sig', newline='') as stream:
+                    reader = csv.DictReader(stream)
+                    headers = reader.fieldnames or []
+                    if len(headers) != len(set(headers)) or not {'姓名', '学号'}.issubset(headers):
+                        raise ValueError('名册须有唯一姓名和学号表头')
+                    from search_spreadsheets import column_name
+                    name_col = column_name(headers.index('姓名') + 1)
+                    id_col = column_name(headers.index('学号') + 1)
+                    for number, row in enumerate(reader, 2):
+                        if None in row or any(v is None for v in row.values()):
+                            raise ValueError('CSV列数与表头不符')
+                        db.execute('INSERT INTO people VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                                   (row['学号'], row['姓名'], row['姓名'].strip(), row['学号'].strip(), number,
+                                    name_col + str(number), id_col + str(number), *(row.get(k, '') for k in CSV_FIELDS)))
+                        count += 1
+                db.execute('CREATE INDEX by_name ON people(name_key)')
+                db.execute('CREATE INDEX by_id ON people(id_key)')
+                unique_ids = db.execute('SELECT count(DISTINCT student_id) FROM people').fetchone()[0]
+                if db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+                    raise ValueError('名册索引完整性检查未通过')
         if digest(source) != sha:
             raise ValueError('索引过程中来源改变，不发布')
         # 用内容指纹命名已关闭的快照，旧索引不被覆盖或当活库同步。
@@ -106,7 +108,7 @@ def lookup(source, source_sha, query, *, person_lookup, exact, limit):
     if index.is_symlink() or not index.is_file() or index.stat().st_size > 100 * 1024 * 1024 or digest(index) != manifest['index_sha256']:
         raise ValueError('名册索引SHA或文件身份不符')
     column = 'name_key' if person_lookup else 'id_key'
-    with sqlite3.connect(index.as_uri() + '?mode=ro&immutable=1', uri=True) as db:
+    with closing(sqlite3.connect(index.as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
         db.row_factory = sqlite3.Row
         total = db.execute(f'SELECT count(*) FROM people WHERE {column}=?', (query.strip(),)).fetchone()[0]
         # 普通exact也可以查到姓名；其他列仍交原表搜索，不改变原检索含义。

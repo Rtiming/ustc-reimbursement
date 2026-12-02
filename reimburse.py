@@ -292,6 +292,9 @@ def acknowledge(paths, receipt, note, outcome):
         if verified['applicant_completed']:
             form=json.loads(paths['form'].read_text());form.setdefault('review',{}).update(workflow_started=True,workflow_status='submitted_to_approval',node=verified['node_id']);write_json(paths['form'],form)
             state.update(status='submitted_to_approval',submission_completed=True,node=verified['node_id'],operator_last_readback=str(Path(receipt).resolve()))
+        elif verified.get('applicant_rejected'):
+            form=json.loads(paths['form'].read_text());form.setdefault('review',{}).update(workflow_started=True,workflow_status='returned_rejected',node=verified['node_id']);write_json(paths['form'],form)
+            state.update(status='returned_rejected',submission_completed=False,node=verified['node_id'],operator_last_readback=str(Path(receipt).resolve()))
         write_json(paths['state'],state);lock.unlink()
         return {'ok':True,'system_write':False,'pending_cleared':True,'acknowledgement':str(output),**verified}
     if previous.get('verification',{}).get('schema')=='ustc-native-workflow-v1':

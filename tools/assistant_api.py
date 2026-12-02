@@ -541,6 +541,69 @@ class AssistantService(InvoiceCommandMixin):
         result['system_write'] = False
         return result
 
+    def _flow_context(self, profile, *, parsers_only=False):
+        from flow_ledger import api
+        configured = [Path(os.environ[key]).resolve() for key in ('FLOW_LEDGER_PROFILE', 'AI_LEDGER_PROFILE')
+                      if os.environ.get(key)]
+        configured.append(self.root / '.local/ai-ledger-profile.json')
+        if profile is not None:
+            path = Path(profile)
+            if not path.is_absolute() or '..' in path.parts or path.resolve() not in configured:
+                raise APIError('invalid_profile', 'profile须为服务端已配置的台账路径')
+        else:
+            path = next((p for p in configured if p.is_file()), configured[0])
+        if not path.is_file():
+            if parsers_only and profile is None:
+                return {'home': PROJECT / 'data/flow_parsers'}
+            raise APIError('invalid_profile', '未找到指定台账配置')
+        return api.context(str(path))
+
+    def flow_query(self, view, profile=None, month=None, category=None, person=None, limit=100):
+        from flow_ledger import api
+        return api.query_view(self._flow_context(profile), view, month=month or '', category=category or '',
+                              person=person or '', limit=limit)
+
+    def flow_search(self, profile=None, q='', date_from=None, date_to=None, min_amount=None, max_amount=None,
+                    classification=None, category=None, account=None, channel=None, merchant=None,
+                    include_duplicates=False, limit=50):
+        from flow_ledger import api
+        return api.search(self._flow_context(profile), q=q, date_from=date_from, date_to=date_to,
+                          min_amount=min_amount, max_amount=max_amount, classification=classification,
+                          category=category, account=account, channel=channel, merchant=merchant,
+                          include_dup=include_duplicates, limit=limit)
+
+    def flow_trace(self, key, profile=None):
+        from flow_ledger import api
+        return api.trace(self._flow_context(profile), key)
+
+    def flow_overview(self, section='summary', profile=None, year=None, as_of=None, person=None,
+                      case_id=None, fund=None, state=None, items=False):
+        from flow_ledger import api
+        ctx = self._flow_context(profile, parsers_only=section == 'parsers')
+        if section == 'parsers':
+            return {'parsers': api.list_parsers(ctx), 'system_write': False}
+        if section == 'summary':
+            return api.analyze(ctx, year=year or '', as_of=as_of)
+        if section == 'status':
+            return api.status(ctx, person=person or '', case=case_id or '', fund=fund or '',
+                              state_name=state or '', level='items' if items else 'claims')
+        if section == 'insights':
+            return api.insights(ctx, year or '', as_of=as_of)
+        if section in ('reclassify', 'school_inflows'):
+            return (api.reclassify_preview if section == 'reclassify' else api.school_inflows_report)(ctx)
+        report = {'audit': api.reconcile_audit, 'coverage': api.coverage_report,
+                  'ai_reconcile': api.ai_reconcile_preview}[section]
+        return report(ctx, as_of=as_of)
+
+    def flow_index_query(self, action='search', profile=None, q='', ref='', entity_type=None, limit=50, max_hops=2):
+        from flow_ledger import api
+        ctx = self._flow_context(profile)
+        if action == 'graph':
+            return api.find_by_ref(ctx, ref, max_depth=max_hops)
+        if action == 'evidence_audit':
+            return api.audit_evidence_gaps(ctx, limit=limit)
+        return api.omni_search(ctx, q, entity_types=(entity_type,) if entity_type else (), limit=limit)
+
     def guide(self, topic='start', language='zh'):
         from assistant_contract import DOCS_EN, GUIDE_LANGUAGES
         if topic not in DOCS: raise APIError('unknown_guide', 'topic须为'+','.join(DOCS))
@@ -550,7 +613,7 @@ class AssistantService(InvoiceCommandMixin):
             p = PROJECT / DOCS_EN[topic]
         else:
             portable = (PROJECT / 'data/distribution.json').is_file()
-            p = PROJECT / ('docs/用户指南.md' if portable and topic not in {'review', 'fields', 'intake', 'planning', 'standards', 'ocr', 'business', 'services', 'actions', 'bills', 'batch-workflow', 'configuration', 'security'} else DOCS[topic])
+            p = PROJECT / ('docs/用户指南.md' if portable and topic not in {'flow', 'review', 'fields', 'intake', 'planning', 'standards', 'ocr', 'business', 'services', 'actions', 'bills', 'batch-workflow', 'configuration', 'security'} else DOCS[topic])
         return {'ok': True, 'topic': topic, 'language': language, 'path': str(p), 'text': p.read_text(encoding='utf-8'), 'system_write': False}
 
 
@@ -1185,7 +1248,7 @@ class AssistantService(InvoiceCommandMixin):
         allowed = {'approver_batch':{'action','plan_id','connection_id'},'business': {'action', 'domain', 'tab_id', 'expected_userid', 'source_job_id', 'print_job_id', 'reference_serial', 'staff_query', 'notes_xtype'}, 'print_batch': {'merge_pdf','finance_only','output_root','sequences','plan_fingerprint'}, 'bill_batch': {'action','with_invoices','since','until','serials','limit','scope','refresh','output_root','expected_userid'}, 'material_intake': {'request'}, 'material_ocr': {'action', 'request', 'ocr_job_id'},
                    'pdf_export': {'export_plan','export_root','tab_id','expected_userid','silent','resume_job_id','source_job_id'},
                    'check': {'hashes'}, 'tabs': set(), 'scan': {'paths', 'invoices'}, 'stage': {'stage', 'tab_id','noop_only','warning_job_id','notes_xtype'},
-                   'invoice': {'action', 'start', 'count', 'tab_id', 'job_id','repair_baseline_job_id','reuse_source'}, 'read_system': {'mode', 'tab_id', 'job_id', 'artifact_id', 'serial', 'expected_userid'},
+                   'invoice': {'action', 'start', 'count', 'tab_id', 'job_id','repair_baseline_job_id','reuse_source','replace_authority'}, 'read_system': {'mode', 'tab_id', 'job_id', 'artifact_id', 'serial', 'expected_userid'},
                    'record_result': {'kind', 'job_id', 'artifact_id', 'serial', 'outcome', 'note'}, 'activity': {'values', 'check_only', 'allow_incomplete'},
                    'render': {'job_id', 'artifact_id'},
                    'correction': {'action', 'plan', 'group', 'key', 'kind', 'tab_id', 'job_id', 'artifact_id'},
@@ -1457,6 +1520,7 @@ class AssistantService(InvoiceCommandMixin):
             action = a.get('action')
             if a.get('repair_baseline_job_id')is not None and action!='attachments-save':raise APIError('invalid_arguments','空附件基线仅用于本案附件关联修复保存')
             if a.get('reuse_source')is not None and action not in {'attachments-save','attachments-resume'}:raise APIError('invalid_arguments','原案附件复用仅用于明确撤单重做的保存或接续')
+            if a.get('replace_authority')is not None and action!='attachments-save':raise APIError('invalid_arguments','换附件授权仅用于补充附件保存')
             if action in {'attachments-save','attachments-readback','attachments-recover','attachments-resume'}:
                 from finance_note_files import command as note_files_command
                 return note_files_command(self,request,folder)
@@ -1527,7 +1591,7 @@ class AssistantService(InvoiceCommandMixin):
             if action == 'verify': cmd += ['--readback', str(self.artifact(request['case_id'], a.get('job_id'), a.get('artifact_id')))]
             if execute: cmd += ['--execute']
         elif op == 'submission':
-            if a.get('action')in {'applicant-inspect','applicant-agree','applicant-readback','applicant-recover','applicant-refresh','applicant-documents'}:
+            if a.get('action')in {'applicant-inspect','applicant-agree','applicant-reject','applicant-readback','applicant-recover','applicant-refresh','applicant-documents'}:
                 from finance_native_applicant import command as applicant_command
                 return applicant_command(self,request,folder)
             if a.get('action')in {'workflow-inspect','next','promise','department','applicant-prepare','workflow-readback','workflow-recover'}:
@@ -1538,7 +1602,7 @@ class AssistantService(InvoiceCommandMixin):
                 return submission_command(self,request,folder)
             from submission import ACTIONS, validate_plan
             action = a.get('action')
-            if action not in ACTIONS: raise APIError('unsupported_submission', '提交动作须为inspect/delivery-open/options/next/promise/department/applicant-agree')
+            if action not in ACTIONS: raise APIError('unsupported_submission', '提交动作须为inspect/delivery-open/options/next/promise/department/applicant-agree/applicant-reject')
             if not isinstance(a.get('plan'), dict): raise APIError('submission_plan', 'plan须包含本案单号、摘要、电话、无合同、打印选项及用户授权')
             _, paths = self.resolve(request['case_id'])
             form = read_json(paths['form'])

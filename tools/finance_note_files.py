@@ -51,10 +51,45 @@ def source_files(service,cid,paths):
     return binding,files
 
 
+REPLACE_SCHEMA='ustc-attachment-replace-user-authority-v1'
+
+
+def replace_reuse(service,cid,form,files,who,authority_path):
+    """用户明确要求换掉本单已有补充附件：只按同案授权与新近完整只读基线，把33&33附件改为本案清单。
+
+    授权JSON列出要换掉的原附件（文件编号、名称、SHA）及原话；基线须是本单当前附件的完整只读读取，
+    且附件引用恰好等于这些原附件。保存时页面侧再核附件原值未变，变了即停。不删除学校文件服务里的原文件。
+    """
+    path=Path(str(authority_path)).resolve();service.material_path(str(path.parent))
+    if path.suffix!='.json'or not path.is_file()or path.stat().st_size>1048576:raise ValueError('换附件依据须材料根内有界JSON')
+    authority=read(path)
+    if(authority.get('schema')!=REPLACE_SCHEMA or authority.get('case_id')!=cid or authority.get('serial')!=form.get('serial')
+       or not str(authority.get('user_text','')).strip()or not isinstance(authority.get('replaced_files'),list)or not authority['replaced_files']
+       or not re.fullmatch(r'j_[a-f0-9]{24}',str(authority.get('baseline_job_id','')))):raise ValueError('换附件须同案同单的用户授权、原话、原附件和只读基线')
+    refs=[]
+    for f in authority['replaced_files']:
+        if(set(f)!={'filecode','name','sha256'}or not re.fullmatch(r'[A-Fa-f0-9]{32}',str(f['filecode']))or not re.fullmatch(r'[a-f0-9]{64}',str(f['sha256']))
+           or re.search(r'[&|\r\n]',str(f['name']))or not Path(f['name']).suffix):raise ValueError('换下的原附件须写明文件编号、名称和SHA')
+        if f['sha256']in {x['sha256']for x in files}:raise ValueError('新清单不能包含要换下的原附件')
+        refs.append(f['filecode']+'&'+f['name']+'&.'+Path(f['name']).suffix.lstrip('.')+'&WF_YBX')
+    base=service.job_folder(cid,authority['baseline_job_id']);request0=read(base/'request.json');baseline=read(base/'output.json');r=baseline.get('result',{})
+    rows=[row for section in r.get('sections',[])if section.get('funcno')=='76'and section.get('kind')=='form'for row in section.get('rows',[])]
+    if(request0.get('operation')!='business'or request0.get('execute')is not False or request0.get('parameters',{}).get('domain')!='notes'
+       or baseline.get('phase')!='script_completed'or r.get('action')!='bill-read'or r.get('domain')!='notes'or r.get('complete')is not True
+       or r.get('system_write')is not False or any(r.get(k)!=v for k,v in {'case_id':cid,'serial':form['serial'],'expected_userid':who}.items())
+       or len(rows)!=1 or str(rows[0].get('SPEC_FILE','')).split('|')!=refs):raise ValueError('换附件须本单当前附件恰为授权列出的原附件的完整只读基线')
+    executed=datetime.fromisoformat(baseline['executed_at_utc'])
+    if not 0<=(datetime.now(executed.tzinfo)-executed).total_seconds()<=6*3600:raise ValueError('换附件的只读基线须是6小时内的新读取')
+    authority_ref=ref(path)
+    return {'attachment_ref_repair':{'expected_original':rows[0]['SPEC_FILE'],'baseline':ref(base/'output.json'),'source_save':authority_ref},
+            'replace_authority':authority_ref}
+
+
 def command(service,request,folder):
     p=request['parameters'];action=p.get('action');cid=request['case_id']
-    if set(p)-{'action','tab_id','job_id','repair_baseline_job_id','reuse_source'}or not re.fullmatch(r'\d+',p.get('tab_id','')):raise ValueError('补充附件只接当前tab、原任务及已核重做来源')
+    if set(p)-{'action','tab_id','job_id','repair_baseline_job_id','reuse_source','replace_authority'}or not re.fullmatch(r'\d+',p.get('tab_id','')):raise ValueError('补充附件只接当前tab、原任务及已核重做来源')
     if p.get('reuse_source')and action not in {'attachments-save','attachments-resume'}:raise ValueError('重做复用仅用于保存或原进度接续')
+    if p.get('replace_authority')and(action!='attachments-save'or p.get('job_id')or p.get('repair_baseline_job_id')or p.get('reuse_source')):raise ValueError('换附件只用于独立的新保存，不与原任务复用或错绑修复混用')
     if action=='attachments-resume':
         if request['execute']is not True or p.get('repair_baseline_job_id'):raise ValueError('原附件进度续传须明确执行')
         old=service.job_folder(cid,p.get('job_id'));q=read(old/'request.json');c=read(old/'note-files-input.json')
@@ -93,6 +128,7 @@ def command(service,request,folder):
     if not form.get('serial')or form.get('review',{}).get('workflow_started')or not re.fullmatch(r'[A-Za-z0-9]{2,40}',who or ''):raise ValueError('只办理本案明确账号的已建草稿')
     binding,files=source_files(service,cid,paths)
     reuse=rebuild_reuse(service,cid,paths,p['reuse_source'],files,who)if p.get('reuse_source')else{}
+    if p.get('replace_authority'):reuse=replace_reuse(service,cid,form,files,who,p['replace_authority'])
     if reuse and (p.get('job_id')or p.get('repair_baseline_job_id')):raise ValueError('原案复用与本案保存修复不能混用')
     if p.get('repair_baseline_job_id')and not p.get('job_id'):raise ValueError('错绑修复须引用已完整保存的本案附件任务')
     if p.get('job_id'):

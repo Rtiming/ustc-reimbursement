@@ -50,7 +50,10 @@
 !/data/category_aliases.json
 !/data/category_intent_rules.json
 !/data/finance_portal_contract.json
+!/data/flow_parsers/
+!/data/flow_rules.json
 !/data/option_profiles.json
+!/data/spend_taxonomy.json
 **/__pycache__/
 **/*.pyc
 **/.DS_Store

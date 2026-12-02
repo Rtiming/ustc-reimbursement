@@ -58,12 +58,15 @@ class Bridge:
         return {'state': 'page_error_probe', 'http_status': status, 'login_form': status is None}
 
     def portal(self, snapshot, row, account, name, *, navigate):
+        # D0021：门户标签原样保留，入口在同窗口另开新标签。
         self.portal_attempts.append(row['tab_id'])
+        new = str(80 + len(self.portal_attempts))
+        self.rows[new] = tab(new) if self.portal_ready else tab(new, state='login')
         if self.portal_ready:
-            self.rows[row['tab_id']] = tab(row['tab_id'])
-        else:
-            self.rows[row['tab_id']] = tab(row['tab_id'], state='login')
-        return {'state': 'ready' if self.portal_ready else 'portal_session_expired'}
+            # 入口能签发，说明门户会话有效；门户本身原样，只是核实了账号。
+            self.rows[row['tab_id']].update(http_status=None, userid='TEST001', identity_verified=True)
+        return {'state': 'ready' if self.portal_ready else 'portal_session_expired', 'tab_id': new,
+                'portal_tab_id': row['tab_id'], 'portal_preserved': True}
 
     def login(self, snapshot, row, request_id, output, credential):
         self.credentials.append(credential)
@@ -114,9 +117,51 @@ class TidyTests(unittest.TestCase):
         report = self.run_tidy(port)
         self.assertTrue(report['ok'])
         self.assertEqual(report['recovery_level'], 2)
-        self.assertEqual(report['selected_tab_id'], '2')
+        self.assertEqual(report['selected_tab_id'], '81')
         self.assertEqual((port.portal_attempts, port.opens, port.closed), (['2'], 0, ['1']))
+        self.assertEqual(port.rows['2']['path'], 'https://cwzh.ustc.edu.cn/WFManager/home2.jsp')
         self.assertIn('portal_reentry', report['timing_seconds'])
+
+    def test_verified_portal_kept_as_anchor_and_duplicates_closed(self):
+        def portal(tab_id):
+            row = tab(tab_id, state='unknown')
+            row.update(page_type='finance-portal', path='https://cwzh.ustc.edu.cn/WFManager/home2.jsp',
+                       reusable=False, identity_verified=True)
+            return row
+        port = Bridge(tab(1), portal(5), portal(6))
+        report = self.run_tidy(port)
+        self.assertTrue(report['ok'])
+        self.assertEqual(report['reused_tab_id'], '1')
+        self.assertIn('5', port.rows)
+        self.assertEqual(port.closed, ['6'])
+
+    def test_portal_new_tab_intent_is_rechecked_without_touching_the_portal(self):
+        import json
+        portal = tab(2, state='expired')
+        portal.update(page_type='finance-portal', path='https://cwzh.ustc.edu.cn/WFManager/home2.jsp',
+                      userid=None, identity_verified=False)
+        port = Bridge(tab(1, state='expired'), portal, portal_ready=True)
+        key_dirs = lambda: list((self.root/'.local/finance-session-tidy').glob('*'))
+        first = self.run_tidy(port)
+        self.assertTrue(first['ok'])
+        ledger = key_dirs()[0]
+        # 上一次另开的标签还没核实：同一桥连接下保留原意图，不再另开。
+        (ledger/'portal-attempt.json').write_text(json.dumps({'tab_id': '2', 'epoch': 'same', 'receipt': 'x',
+                                                              'tabs_before': ['1', '2']}))
+        port.rows.pop('81')
+        port.rows['1'] = tab(1, state='expired')
+        port.rows['77'] = tab(77, state='login', identity_verified=False, userid=None)
+        attempts = len(port.portal_attempts)
+        held = self.run_tidy(port)
+        self.assertFalse(held['ok'])
+        self.assertEqual(len(port.portal_attempts), attempts)
+        self.assertTrue((ledger/'portal-attempt.json').exists())
+        # 没有新标签出现：另开未发生，清掉意图后可再另开一次。
+        port.rows.pop('77')
+        again = self.run_tidy(port)
+        self.assertTrue(again['ok'])
+        self.assertEqual(len(port.portal_attempts), attempts+1)
+        self.assertFalse((ledger/'portal-attempt.json').exists())
 
     def test_expired_portal_falls_through_to_cas_before_credentials(self):
         portal = tab(2, state='expired')

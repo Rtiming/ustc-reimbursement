@@ -102,6 +102,42 @@ class SourceTests(unittest.TestCase):
             self.write(base/'output.json',bad);out=self.p/mode;out.mkdir()
             with self.subTest(mode=mode),patch.dict('os.environ',{'REIMBURSEMENT_EXPECTED_USERID':'TEST001'}),self.assertRaises(ValueError):command(service,req,out)
 
+    def test_owner_authorized_replace_requires_fresh_exact_baseline(self):
+        from datetime import datetime,timezone,timedelta
+        form=self.p/'form.json';self.write(form,{'serial':'100','amount':'1.00','expected_userid':'TEST001','explanations':{'general':''}})
+        paths={**self.paths,'form':form};base=self.p/('j_'+'3'*24);base.mkdir()
+        old={'filecode':'C'*32,'name':'01_old.pdf','sha256':'d'*64};spec='C'*32+'&01_old.pdf&.pdf&WF_YBX'
+        authority=self.p/'replace.json'
+        good={'schema':'ustc-attachment-replace-user-authority-v1','case_id':'case','serial':'100','user_text':'看过了，换吧','replaced_files':[old],'baseline_job_id':base.name}
+        self.write(authority,good)
+        self.write(base/'request.json',{'operation':'business','execute':False,'parameters':{'domain':'notes'}})
+        now=datetime.now(timezone.utc)
+        baseline={'phase':'script_completed','executed_at_utc':now.isoformat(),'result':{'action':'bill-read','domain':'notes','complete':True,'system_write':False,'case_id':'case','serial':'100','expected_userid':'TEST001','sections':[{'funcno':'76','kind':'form','rows':[{'SPEC_FILE':spec}]}]}}
+        self.write(base/'output.json',baseline)
+        def material(value):
+            if Path(value).suffix.lower()=='.json':raise ValueError('material_format')
+            return Path(value)
+        service=SimpleNamespace(python=sys.executable,material_path=material,resolve=lambda cid:(self.p/'operator.json',paths),job_folder=lambda cid,jid:self.p/jid)
+        req={'case_id':'case','execute':True,'request_id':'replace','parameters':{'action':'attachments-save','tab_id':'9','replace_authority':str(authority)}}
+        folder=self.p/'replace';folder.mkdir()
+        with patch.dict('os.environ',{'REIMBURSEMENT_EXPECTED_USERID':'TEST001'}):command(service,req,folder)
+        frozen=json.loads((folder/'note-files-input.json').read_text())
+        self.assertEqual(frozen['attachment_ref_repair']['expected_original'],spec);self.assertNotIn('existing_files',frozen);self.assertEqual(frozen['source_files'],[self.meta])
+        cases={'drift':('base',lambda b:b['result']['sections'][0]['rows'][0].update(SPEC_FILE=spec+'|'+'E'*32+'&x.pdf&.pdf&WF_YBX')),
+               'stale':('base',lambda b:b.update(executed_at_utc=(now-timedelta(hours=7)).isoformat())),
+               'othercase':('base',lambda b:b['result'].update(case_id='other')),
+               'written':('base',lambda b:b['result'].update(system_write=True)),
+               'no_text':('auth',lambda a:a.update(user_text=' ')),
+               'other_serial':('auth',lambda a:a.update(serial='999')),
+               'same_file':('auth',lambda a:a['replaced_files'][0].update(sha256=self.meta['sha256']))}
+        for mode,(kind,edit) in cases.items():
+            b=json.loads(json.dumps(baseline));a=json.loads(json.dumps(good));edit(b if kind=='base'else a)
+            self.write(base/'output.json',b);self.write(authority,a);out=self.p/mode;out.mkdir()
+            with self.subTest(mode=mode),patch.dict('os.environ',{'REIMBURSEMENT_EXPECTED_USERID':'TEST001'}),self.assertRaises(ValueError):command(service,req,out)
+        self.write(base/'output.json',baseline);self.write(authority,good)
+        mixed={**req,'parameters':{**req['parameters'],'job_id':'j_'+'1'*24}};out=self.p/'mixed';out.mkdir()
+        with patch.dict('os.environ',{'REIMBURSEMENT_EXPECTED_USERID':'TEST001'}),self.assertRaises(ValueError):command(service,mixed,out)
+
 
 if __name__=='__main__':unittest.main()
 

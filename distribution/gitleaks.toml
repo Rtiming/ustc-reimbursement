@@ -15,3 +15,10 @@ description = "Native payment list field name, not a credential"
 condition = "AND"
 paths = ['''^tools/finance_payments_api\.js$''']
 regexes = ['''^101-T\.SERIAL_NO$''']
+
+# 退回单修改原生字段名（101-t.serial_no），不是凭据；仅精确值＋精确文件匹配。
+[[allowlists]]
+description = "Native returned-bill field name, not a credential"
+condition = "AND"
+paths = ['''^tools/finance_returned_api\.js$''']
+regexes = ['''^101-t\.serial_no$''']

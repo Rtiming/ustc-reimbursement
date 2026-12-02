@@ -11,7 +11,13 @@ from mcp.server import MCPServer
 from mcp.types import ToolAnnotations
 from mcp.server.mcpserver.exceptions import ToolError, ResourceError
 from assistant_api import AssistantService, PROJECT
+from assistant_contract import FLOW_METHODS, FLOW_SECTIONS, FLOW_INDEX_ACTIONS, validate_flow
+from flow_ledger import db as flow_db
+from flow_ledger.store import FlowError
 from assistant_contract import CASE_PROFILES, CAPABILITY_INTENTS, DOCS, REGISTERED_PHASES, SERVICE_PURPOSES
+FlowView = Literal[tuple(flow_db.QUERYABLE)]
+FlowSection = Literal[tuple(FLOW_SECTIONS)]
+FlowIndexAction = Literal[tuple(FLOW_INDEX_ACTIONS)]
 CaseProfile = Literal[tuple(CASE_PROFILES)]
 CapabilityIntent = Literal[tuple(CAPABILITY_INTENTS)]
 GuideTopic = Literal[tuple(DOCS)]
@@ -26,7 +32,7 @@ def expected_errors(fn):
     @wraps(fn)
     def wrapped(*args, **kwargs):
         try: return fn(*args, **kwargs)
-        except (ValueError, OSError, KeyError, TypeError, RuntimeError) as e:
+        except (ValueError, OSError, KeyError, TypeError, FlowError, RuntimeError) as e:
             fallback = 'runtime_failure' if isinstance(e, RuntimeError) else 'invalid_input'
             raise ToolError(json.dumps({'ok': False, 'error_code': getattr(e, 'code', fallback), 'error': str(e),
                                        'next': '根据错误核对输入或读取overview/result；不要盲重试写入'}, ensure_ascii=False)) from e
@@ -35,7 +41,24 @@ def expected_errors(fn):
 
 def create_server(service, toolset='full'):
     from workspace_config import distribution_version
-    server = MCPServer('ustc-reimbursement', version=distribution_version(PROJECT), instructions=(
+    class LedgerServer(MCPServer):
+        async def call_tool(self, name, arguments, context=None):
+            method = name.removeprefix('reimbursement_')
+            if method in FLOW_METHODS:
+                try:
+                    validate_flow(getattr(service, method), arguments)
+                except (TypeError, ValueError, ArithmeticError) as exc:
+                    raise ToolError(str(exc)) from exc
+            return await super().call_tool(name, arguments, context)
+
+        async def list_tools(self):
+            tools = await super().list_tools()
+            for tool in tools:
+                if tool.name.removeprefix('reimbursement_') in FLOW_METHODS:
+                    tool.input_schema['additionalProperties'] = False
+            return tools
+
+    server = LedgerServer('ustc-reimbursement', version=distribution_version(PROJECT), instructions=(
         '先reimbursement_capabilities选择任务入口，照next_action和needed_inputs继续。办理财务先cases、overview明确case_id。'
         '使用compact工具集时，其他业务名称通过reimbursement_assist的discover/schema/call/prepare调用，不调用未暴露的工具；status接续原任务。'
         '耗时动作返回job_id，用result查询；同一操作重连保持request_id，不换号重发。'
@@ -56,6 +79,55 @@ def create_server(service, toolset='full'):
                              confirmation: str | None = None) -> dict[str, Any]:
         """简明入口。discover选操作、schema取字段、call只读或预览；改动prepare返回冻结计划，获用户明确授权后confirm原intent_id。status接续原任务。无需GUI，不猜参数或重试未知写入。"""
         return service.assist(action, group, operation, inputs, case_id, intent_id, job_id, confirmation)
+
+    @server.tool(annotations=read, structured_output=True)
+    @expected_errors
+    def reimbursement_flow_query(view: FlowView, profile: str | None = None, month: str | None = None,
+                                 category: str | None = None, person: str | None = None, limit: int = 100) -> dict[str, Any]:
+        """读取最近刷新生成的白名单视图。"""
+        return service.flow_query(
+            view, profile, month, category, person, limit
+        )
+
+    @server.tool(annotations=read, structured_output=True)
+    @expected_errors
+    def reimbursement_flow_search(profile: str | None = None, q: str = '', date_from: str | None = None,
+                                  date_to: str | None = None, min_amount: str | int | float | None = None,
+                                  max_amount: str | int | float | None = None, classification: str | None = None,
+                                  category: str | None = None, account: str | None = None, channel: str | None = None,
+                                  merchant: str | None = None, include_duplicates: bool = False, limit: int = 50) -> dict[str, Any]:
+        """按日期、金额及商户筛选流水。"""
+        return service.flow_search(
+            profile, q, date_from, date_to, min_amount, max_amount, classification, category, account,
+            channel, merchant, include_duplicates, limit
+        )
+
+    @server.tool(annotations=read, structured_output=True)
+    @expected_errors
+    def reimbursement_flow_trace(key: str, profile: str | None = None) -> dict[str, Any]:
+        """按编号反查流水、费用和银行分配。"""
+        return service.flow_trace(
+            key, profile
+        )
+
+    @server.tool(annotations=read, structured_output=True)
+    @expected_errors
+    def reimbursement_flow_overview(section: FlowSection = 'summary', profile: str | None = None, year: str | None = None,
+                                    as_of: str | None = None, person: str | None = None, case_id: str | None = None,
+                                    fund: str | None = None, state: str | None = None, items: bool = False) -> dict[str, Any]:
+        """查看消费汇总、审计、覆盖、解析配置或待核提案。"""
+        return service.flow_overview(
+            section, profile, year, as_of, person, case_id, fund, state, items
+        )
+
+    @server.tool(annotations=read, structured_output=True)
+    @expected_errors
+    def reimbursement_flow_index_query(action: FlowIndexAction = 'search', profile: str | None = None, q: str = '',
+                                       ref: str = '', entity_type: str | None = None, limit: int = 50, max_hops: int = 2) -> dict[str, Any]:
+        """查询本地凭证索引、关系图和凭证缺项。"""
+        return service.flow_index_query(
+            action, profile, q, ref, entity_type, limit, max_hops
+        )
 
     @server.tool(annotations=read, structured_output=True)
     @expected_errors
@@ -450,7 +522,7 @@ def create_server(service, toolset='full'):
     @server.tool(annotations=live, structured_output=True)
     @expected_errors
     def reimbursement_correction(case_id: str, action: Literal['check', 'inspect', 'recover', 'verify', 'apply', 'begin', 'open', 'select', 'update', 'save', 'return', 'remark', 'basic', 'basic-read', 'basic-close', 'drafts', 'resume', 'returned-prepare', 'returned-open', 'returned-confirm', 'returned-recover'], plan: dict, request_id: str, execute: bool = False, tab_id: str | None = None, group: str = '', key: str = '', kind: str = '', job_id: str | None = None, artifact_id: str | None = None) -> dict[str, Any]:
-        """退回原单续编及逐票拆分。returned-*用空plan：prepare核本人拒绝原单；open引用prepare；学校明确确认后confirm引用原open；recover只读原marker。同号草稿独立回读后才更新本地流程标记，不新建、不审批。专项拆分plan含原件SHA、GUID、人员、往返用途、经费与限额，仍须独立verify/ack-write。"""
+        """退回原单续编及逐票拆分。returned-*用空plan：prepare核本人拒绝(-3/578)或尚未审批申请人508节点(-2/508)原单；open引用prepare（存在活跃流程实例时同步执行W71修改关闭流程）；学校明确确认后confirm引用原open；recover只读原marker。同号草稿（及-2/508的待审清空）独立回读后才更新本地流程标记，不新建、不审批。专项拆分plan含原件SHA、GUID、人员、往返用途、经费与限额，仍须独立verify/ack-write。"""
         if action.startswith('returned-'):
             if plan or group or key or kind or artifact_id:raise ValueError('退回原单接续仅空plan、当前tab及原job_id')
             return service.enqueue(case_id,'correction',{'action':action,'tab_id':tab_id,**({'job_id':job_id}if job_id else{})},request_id,execute)
@@ -465,7 +537,7 @@ def create_server(service, toolset='full'):
     @server.tool(annotations=live, structured_output=True)
     @expected_errors
     def reimbursement_submission(case_id: str, action: SubmissionAction, plan: dict, request_id: str, execute: bool = False, tab_id: str | None = None,job_id: str | None = None,artifact_id: str | None = None) -> dict[str, Any]:
-        """inspect/options已接固定HTTP：完整合同/打印及其他辅助证据分组，保存后新的inspect再ack-write；无点击回退。其他流程写节点仍按迁移表核对。按本案明确授权逐步办理同号单据；applicant-agree另须applicant_agreement_authorized、意见同意及当前账号，限申请人508节点；验证码留现场，不代领导审批或付款。"""
+        """inspect/options已接固定HTTP：完整合同/打印及其他辅助证据分组，保存后新的inspect再ack-write；无点击回退。其他流程写节点仍按迁移表核对。按本案明确授权逐步办理同号单据；applicant-agree/applicant-reject另须各自逐单SHA授权、明确意见（同意或拒绝及reject_reason）及当前账号，限申请人508节点；验证码留现场，不代领导审批或付款。"""
         return service.enqueue(case_id, 'submission', {'action': action, 'plan': plan, 'tab_id': tab_id,'job_id':job_id,'artifact_id':artifact_id}, request_id, execute)
 
     @server.tool(annotations=read, structured_output=True)

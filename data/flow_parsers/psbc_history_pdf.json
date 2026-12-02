@@ -1,0 +1,98 @@
+{
+  "verification_status": "real_verified",
+  "verified_evidence": "2026-12-01只读复核2份已登记原件，SHA-256与登记一致，重新解析共743行（含重叠来源），各份笔数均与原登记一致。",
+  "schema": "flow-parser-profile.v1",
+  "format": "pdf_table",
+  "name": "psbc_history_pdf",
+  "version": "1",
+  "channel": "银行直付",
+  "kind": "账单导出",
+  "institution": "PSBC",
+  "institution_name": "邮储银行",
+  "account_kind": "借记卡",
+  "account_regex": "卡号/账号：\\s*(\\d{8,})",
+  "detect": {
+    "any_line_contains": [
+      "中国邮政储蓄银行借记账户历史明细"
+    ]
+  },
+  "header_min_hits": 5,
+  "columns": {
+    "occurred_at": [
+      "交易时间"
+    ],
+    "amount": [
+      "交易金额"
+    ],
+    "balance_after": [
+      "交易余额"
+    ],
+    "counterparty": [
+      "对方户名"
+    ],
+    "counterparty_account": [
+      "对方账号"
+    ],
+    "description": [
+      "摘要"
+    ],
+    "note": [
+      "交易渠道"
+    ],
+    "bank_ref": [
+      "外部系统流水"
+    ]
+  },
+  "column_starts": {
+    "occurred_at": 0,
+    "_子账号": 80,
+    "_储种": 120,
+    "_币种": 160,
+    "_钞汇": 210,
+    "amount": 238,
+    "balance_after": 295,
+    "counterparty": 360,
+    "counterparty_account": 495,
+    "description": 595,
+    "note": 645,
+    "bank_ref": 725
+  },
+  "continuation": "nearest",
+  "stop_markers": [
+    "页/共"
+  ],
+  "kind_rules": [
+    {
+      "field": "description",
+      "contains": "退",
+      "kind": "退款"
+    },
+    {
+      "field": "description",
+      "contains": "结息",
+      "kind": "利息"
+    },
+    {
+      "field": "description",
+      "contains": "利息",
+      "kind": "利息"
+    },
+    {
+      "field": "description",
+      "contains": "汇入",
+      "kind": "转账"
+    },
+    {
+      "field": "description",
+      "contains": "转账",
+      "kind": "转账"
+    },
+    {
+      "field": "description",
+      "contains": "转存",
+      "kind": "转账"
+    }
+  ],
+  "time_basis": "交易时间",
+  "note": "邮储手机银行“账户明细打印”发到邮箱的PDF；日期下一行是时间，对方账号可能折行。金额带正负号。"
+}

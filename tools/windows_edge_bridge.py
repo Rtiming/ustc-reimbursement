@@ -74,7 +74,7 @@ RESCUE_OPERATIONS = frozenset({'ping', 'tab-close', 'reload', 'page-read'})
 
 def request(operation, arguments=None, *, timeout=20, state=None, request_id=None):
     if operation not in {'inventory', 'evaluate', 'validate-tab', 'create-page', 'tab-origin', 'smoke',
-                         'ping', 'tab-close', 'tidy-close-tab', 'reload', 'page-read','create-finance-window','wake-finance-tab','relocate-finance-tab','show-verification','show-approver-verification','portal-access'}:
+                         'ping', 'tab-close', 'tidy-close-tab', 'reload', 'page-read','create-finance-window','wake-finance-tab','relocate-finance-tab','show-verification','show-approver-verification','portal-access','portal-open-entry'}:
         raise ValueError('未支持的Windows财务桥操作')
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 0 < timeout <= 20:
         raise ValueError('单次传输timeout须为0至20秒之间的有限正数')
@@ -158,11 +158,24 @@ def tab_origin(tab_id):
 
 
 def portal_access(tab_id, action):
-    if action not in {'inspect', 'enter', 'upgrade'}:
-        raise ValueError('未知的财务门户操作')
+    if action not in {'inspect', 'upgrade'}:
+        raise ValueError('未知的财务门户操作；进入子系统用portal_open_entry另开标签')
     result = request('portal-access', {'tab_id': str(tab_id), 'action': action})
     if not isinstance(result, str):
         raise BridgeUnavailable('财务门户回执格式错误')
+    return result
+
+
+def portal_open_entry(tab_id, entry, *, expected_userid=None, expected_window_id=None, expected_epoch=None, timeout=20):
+    """门户标签不导航：由扩展核对门户入口后在同窗口另开后台标签，返回新标签身份。"""
+    arguments = {'tab_id': str(tab_id), 'entry': entry}
+    if expected_userid is not None:
+        arguments['expected_userid'] = expected_userid
+    if expected_window_id is not None:
+        arguments.update(expected_window_id=expected_window_id, expected_epoch=expected_epoch)
+    result = request('portal-open-entry', arguments, timeout=timeout)
+    if not isinstance(result, str):
+        raise BridgeUnavailable('门户另开入口回执格式错误')
     return result
 
 

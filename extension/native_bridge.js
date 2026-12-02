@@ -138,7 +138,7 @@ async function evaluate(args) {
 }
 
 async function portalAccess(args) {
-  if(Object.keys(args).some(k=>!['tab_id','expected_window_id','expected_epoch','action'].includes(k))||!['inspect','enter','upgrade','observe-login'].includes(args.action))throw Error('invalid_evaluate');
+  if(Object.keys(args).some(k=>!['tab_id','expected_window_id','expected_epoch','action'].includes(k))||!['inspect','upgrade','observe-login'].includes(args.action))throw Error('invalid_evaluate');
   const tab=await target(args.tab_id,'access',args.expected_window_id??null);
   const surface = new URL(tab.url);
   const path = surface.pathname.split(';')[0];
@@ -179,16 +179,68 @@ async function portalAccess(args) {
       const loading = document.readyState !== 'complete' && !document.getElementById('YBX');
       return JSON.stringify({state:loading?'finance_portal_loading':'finance_home',path:location.origin+path,login_verified:false});
     }
-    const entries=[...document.querySelectorAll('a')].filter(e=>e.textContent.trim()==='智能报销'&&e.getClientRects().length);
-    if(entries.length!==1||!/^javascript:\s*navToPrj\(\s*['"]YBX['"]\s*\)\s*;?$/.test(entries[0].getAttribute('href')||''))return JSON.stringify({state:'finance_entry_required',matches:entries.length});
-    const raw=document.getElementById('YBX')?.getAttribute('url')||'';
-    if(!raw.startsWith('WINOPEN'))throw Error('wrong_origin');
-    const target=new URL(raw.slice(7),location.href),keys=[...target.searchParams.keys()].sort();
-    if(target.origin!==location.origin||target.pathname!=='/YBX/main2.jsp'||target.username||target.password||JSON.stringify(keys)!==JSON.stringify(['context','pId'])||keys.some(k=>!target.searchParams.get(k)))throw Error('wrong_origin');
-    location.assign(target.href);return JSON.stringify({state:'finance_entry_opened',transport:'native_entry_url',ui_actions_executed:false});
+    // 门户只读；进入子系统改走portal-open-entry另开标签，门户标签本身不导航。
+    throw Error('invalid_evaluate');
   },args:[args.action]});
   if(values.length!==1||typeof values[0].result!=='string')throw Error('invalid_native_response');
   return values[0].result;
+}
+
+// 门户页只读不导航：在门户页内按登记契约核对入口，把学校签发的入口在同窗口另开后台标签（与门户原生WINOPEN一致）。
+// 入口地址只在浏览器内使用，不回传、不落盘；回执只有新标签身份及门户是否原样。
+const PORTAL_ENTRY_KEYS=['label','project','mode','entry_path','query_keys'];
+function validPortalEntry(entry){
+  return entry&&typeof entry==='object'&&!Array.isArray(entry)&&Object.keys(entry).every(k=>PORTAL_ENTRY_KEYS.includes(k))&&
+    typeof entry.label==='string'&&entry.label.trim()===entry.label&&entry.label.length>0&&entry.label.length<=20&&
+    /^[A-Za-z0-9_]{2,32}$/.test(entry.project||'')&&['WINOPEN','frame'].includes(entry.mode)&&
+    /^\/[A-Za-z0-9_]{2,32}\/main2\.jsp$/.test(entry.entry_path||'')&&Array.isArray(entry.query_keys)&&entry.query_keys.length>0&&
+    entry.query_keys.length<=4&&entry.query_keys.every(k=>/^[A-Za-z]{2,16}$/.test(k));
+}
+
+async function portalOpenEntry(args){
+  if(Object.keys(args).some(k=>!['tab_id','expected_window_id','expected_epoch','entry','expected_userid'].includes(k))||!validPortalEntry(args.entry)||
+     (args.expected_userid!=null&&!/^[A-Za-z0-9]{2,40}$/.test(String(args.expected_userid))))throw Error('invalid_evaluate');
+  const tab=await target(args.tab_id,'access',args.expected_window_id??null);
+  const surface=new URL(tab.url);
+  if(surface.origin!=='https://cwzh.ustc.edu.cn'||surface.pathname.split(';')[0]!=='/WFManager/home2.jsp'||surface.username||surface.password)throw Error('wrong_origin');
+  if(tab.discarded||tab.frozen===true||tab.status==='loading')throw Error('portal_tab_not_ready');
+  const values=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',injectImmediately:true,func:(entry,userid)=>{
+    const path=location.pathname.replace(/;jsessionid=[^/]+/ig,'');
+    if(location.origin!=='https://cwzh.ustc.edu.cn'||path!=='/WFManager/home2.jsp')return {state:'portal_not_current'};
+    if(userid&&typeof window.jQuery?.UC?.bindData==='function'){
+      const current=window.jQuery.UC.bindData('#0-userinfo.userid#');
+      if(typeof current==='string'&&current&&current!==userid)return {state:'portal_account_mismatch'};
+    }
+    const links=[...document.querySelectorAll('a')].filter(a=>a.textContent.trim()===entry.label&&a.getClientRects().length);
+    const changed=reason=>({state:'finance_entry_contract_changed',reason,matches:links.length});
+    if(links.length!==1)return changed('入口数量变化');
+    const href=(links[0].getAttribute('href')||'').match(/^javascript:\s*navToPrj\(\s*(['"])([A-Za-z0-9_]+)\1\s*\)\s*;?$/);
+    if(!href||href[2]!==entry.project)return changed('入口链接变化');
+    const raw=document.getElementById(entry.project)?.getAttribute('url')||'';
+    const mode=raw.startsWith('WINOPEN')?'WINOPEN':raw.startsWith('ERPURL')?'ERPURL':'frame';
+    if(!raw||mode!==entry.mode)return changed('入口形态变化');
+    let next;
+    try{next=new URL(mode==='frame'?raw:raw.slice(mode.length),location.href);}catch(_){return changed('目标地址变化');}
+    const keys=[...next.searchParams.keys()].sort();
+    if(next.origin!==location.origin||next.pathname!==entry.entry_path||next.username||next.password||next.hash||
+       JSON.stringify(keys)!==JSON.stringify([...entry.query_keys].sort())||keys.some(k=>!next.searchParams.get(k)))return changed('目标地址或参数变化');
+    return {state:'portal_entry_available',href:next.href};
+  },args:[args.entry,args.expected_userid??null]});
+  if(values.length!==1||!values[0].result||typeof values[0].result.state!=='string')throw Error('invalid_native_response');
+  const checked=values[0].result;
+  if(checked.state!=='portal_entry_available')return JSON.stringify({state:checked.state,reason:checked.reason??null,matches:checked.matches??null,
+    portal_tab_id:String(tab.id),window_id:String(tab.windowId),new_tab_created:false,portal_navigation_requested:false});
+  const href=new URL(checked.href);
+  if(href.origin!=='https://cwzh.ustc.edu.cn'||href.pathname!==args.entry.entry_path)throw Error('wrong_origin');
+  const before=await chrome.tabs.get(tab.id);
+  if(before.url!==tab.url||before.windowId!==tab.windowId)throw Error('tab_window_mismatch');
+  const created=await chrome.tabs.create({windowId:tab.windowId,index:typeof tab.index==='number'?tab.index+1:undefined,url:href.href,active:false});
+  await chrome.tabs.update(created.id,{autoDiscardable:false});
+  const after=await chrome.tabs.get(tab.id);
+  return JSON.stringify({state:'finance_entry_opened',transport:'native_entry_new_tab',entry_project:args.entry.project,
+    new_tab_id:String(created.id),window_id:String(created.windowId),portal_tab_id:String(tab.id),
+    portal_preserved:after.url===tab.url&&after.windowId===tab.windowId,portal_navigation_requested:false,
+    foreground_requested:false,ui_actions_executed:false,system_write:false});
 }
 
 function isRecoverableFinancePage(url, scope) {
@@ -477,6 +529,7 @@ async function dispatch(message) {
   }
   if (message.operation === 'evaluate') return evaluate(args);
   if (message.operation === 'portal-access') return portalAccess(args);
+  if (message.operation === 'portal-open-entry') return portalOpenEntry(args);
   if (message.operation === 'wake-finance-tab') return wakeFinanceTab(args);
   if (message.operation === 'relocate-finance-tab') return relocateFinanceTab(args);
   if (message.operation === 'show-verification') return showVerification(args);

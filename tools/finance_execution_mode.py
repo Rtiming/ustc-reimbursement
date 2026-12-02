@@ -30,7 +30,7 @@ def preflight_ready(request, health):
     params=request.get('parameters',{});plan=params.get('plan',{});observed=health.get('observation',{})
     # 本人审批页的附件预览可以为空；同号508及唯一原生同意按钮才允许交给原审批适配器校验。
     return (health.get('state')=='preview_not_loaded' and request.get('operation')=='submission'
-            and params.get('action')=='applicant-agree' and bool(plan.get('serial'))
+            and params.get('action') in {'applicant-agree','applicant-reject'} and bool(plan.get('serial'))
             and observed.get('project')=='WF_YBX' and observed.get('serial')==plan['serial']
             and bool(plan.get('expected_userid')) and observed.get('userid')==plan['expected_userid']
             and observed.get('node')=='508' and observed.get('activeRequests')==0
