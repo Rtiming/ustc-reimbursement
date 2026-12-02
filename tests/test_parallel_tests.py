@@ -103,6 +103,29 @@ class ParallelTestsRunnerTests(unittest.TestCase):
                 check_project.worker_count(bad)
         self.assertEqual(check_project.worker_count('8'), 8)
 
+    def test_ci_public_verify_install_ocr_smoke_schema(self):
+        import json
+        import ci_public
+        with tempfile.TemporaryDirectory() as temp:
+            pkg = Path(temp)
+            smoke = pkg / '.local/self-checks/20261202T120000Z/smoke.json'
+            smoke.parent.mkdir(parents=True)
+            smoke.write_text(json.dumps({
+                'ok': True,
+                'mcp': {'ok': True, 'protocol': 'stdio', 'tools_discovered': 77},
+                'materials': {'tested': True, 'original_count': 1},
+                'ocr': {'tested': True, 'expected_tokens_found': True},
+            }), encoding='utf-8')
+            self.assertEqual(ci_public._verify_install_ocr_smoke(pkg), smoke)
+            smoke.write_text(json.dumps({
+                'ok': True,
+                'mcp': {'tested': False},
+                'materials': {'tested': True},
+                'ocr': {'tested': True, 'expected_tokens_found': True},
+            }), encoding='utf-8')
+            with self.assertRaises(ValueError):
+                ci_public._verify_install_ocr_smoke(pkg)
+
 
 if __name__ == '__main__':
     unittest.main()
