@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const {webcrypto,createHash}=require('node:crypto');
-const source=['finance_http.js','finance_native_protocol.js','finance_expenses_api.js'].map(n=>fs.readFileSync(__dirname+'/../tools/'+n,'utf8')).join('\n');
+const source=['finance_page_contract.js','finance_http.js','finance_native_protocol.js','finance_expenses_api.js'].map(n=>fs.readFileSync(__dirname+'/../tools/'+n,'utf8')).join('\n');
 const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
 const columns=['t.t_desc','t.amt','t.bu_code','t.t_id','t.uni_prj_code','t.serial_no','t.activity_name','t.bu_code_balance','t.jj_subj','t.jj_subjname','t.ord','t.s_ord','t.tlevel','t.tparent','t.tleaf','t.texpanded','t.tloaded'];
 async function run(mode='ok',write=false) {

@@ -8,3 +8,17 @@ description = "Chrome extension identity public key, not an account credential"
 condition = "AND"
 paths = ['''^extension/manifest\.json$''']
 regexes = ['''^MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAt/muc7XM4P5r\+\+n8TNbnRgR46GKg3GWHlHzFvcO8AvzKyGKTSuQ13LSU2l9f9PV83787eoj8LhWcXHG2dDOLejfV1mF896DlI5/JXjkOn8YGLYe4zuRX9BUG5LDEvZqySt8e3GxJJBXN1CjgtS\+\+RVm22ABRnej7aitqIv3qz0wsYKTGH/aKnr3rSdhOlNb\+3T\+VZpcDeLtBc1cVxpMca/Fs75mPQFPPbp6Drx3TKGeW/OYbxJyi1MlKLQjg2ElLzRRk0TZuPELEpnxPbwF9iSsc/CPte9o3pq2WEKjZrnht1rvfgQjAh7NW41NWr/sWQs/AXjocBhyVDfXEGTlv5wIDAQAB$''']
+
+# 支付列表原生字段名清单（101-T.*），不是凭据；仅精确值＋精确文件匹配。
+[[allowlists]]
+description = "Native payment list field name, not a credential"
+condition = "AND"
+paths = ['''^tools/finance_payments_api\.js$''']
+regexes = ['''^101-T\.SERIAL_NO$''']
+
+# 退回单修改原生字段名（101-t.serial_no），不是凭据；仅精确值＋精确文件匹配。
+[[allowlists]]
+description = "Native returned-bill field name, not a credential"
+condition = "AND"
+paths = ['''^tools/finance_returned_api\.js$''']
+regexes = ['''^101-t\.serial_no$''']

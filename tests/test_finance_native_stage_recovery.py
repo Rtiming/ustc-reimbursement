@@ -13,7 +13,7 @@ from finance_native_create import sha
 class StageRecoveryTests(unittest.TestCase):
     def test_original_marker_and_independent_read_only(self):
         t=fixture.NativeStageTests('test_pending_precedes_single_save_and_new_request_cannot_replay');t.setUp();self.addCleanup(t.doCleanups);t.execute();pending=read_json(t.pending)
-        old=read_json(t.output);old.update(phase='launch_returned',script=str(t.output.with_suffix('.js')),source_sha256=sha(t.output.with_suffix('.js')),tab_id='7',result_marker='reimbursement-result-'+'a'*32);atomic_json(t.output,old);raw=t.output.read_bytes()
+        old=read_json(t.output);old.update(phase='launch_returned',script=str(t.output.with_suffix('.js').resolve()),operation_kind='write',no_replay=True,source_sha256=sha(t.output.with_suffix('.js')),tab_id='7',result_marker='reimbursement-result-'+'a'*32);atomic_json(t.output,old);raw=t.output.read_bytes()
         target=t.root/'recovery'/'output.json';target.parent.mkdir();saved={'ok':True,'action':'basic-save','case_id':'fixture','serial':'123','expected_userid':'TEST001'}
         def runtime(args):
             self.assertEqual(args[args.index('--operation-kind')+1],'read');self.assertIn('reimbursementBusinessApi',Path(args[2]).read_text());value=t.readback();value.update(tab_id='7',script=args[2],source_sha256=sha(args[2]),dispatch_intent_at_utc=(datetime.now(timezone.utc)+timedelta(seconds=1)).isoformat());atomic_json(target,value);return SimpleNamespace(returncode=0)

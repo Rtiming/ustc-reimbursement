@@ -21,6 +21,10 @@ FORBIDDEN_PARTS = {
     'evidence',
     'generated',
     '规范库',
+    '记账',
+    'AI报销',
+    '材料收件',
+    '财务反馈汇总',
     '__pycache__',
 }
 ALIASES = {
@@ -61,6 +65,7 @@ ALIASES = {
     'skills/ustc-reimbursement/SKILL.md': 'distribution/skills/ustc-reimbursement/SKILL.md',
     'data/workflow_defaults.json': 'distribution/data/workflow_defaults.json',
     'data/material_rules.json': 'distribution/data/material_rules.json',
+    'data/option_profiles.json': 'distribution/data/option_profiles.json',
     'data/distribution.json': 'distribution/data/distribution.json',
 }
 
@@ -90,6 +95,8 @@ def validate_member(name, raw):
         text = raw.decode('utf-8')
         patterns = (
             r'/' + r'Users/(?!example(?:/|\b))[^\s/]+/',
+            r'/' + r'home/(?!example(?:/|\b))[^\s/]+/',
+            r'/' + r'mnt/[^\s/]+/(?:[^\s/]+/)*chat-archive\b',
             r'/' + r'Volumes/[^\s/]+/',
             r'\bPB\d{8,}\b',
             r'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----',

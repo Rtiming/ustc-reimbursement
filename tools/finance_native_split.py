@@ -31,7 +31,7 @@ def command(service,request,folder):
     for row in plan['people']:
         material_source=service.material_path(row['source_file'])
         if material_source.suffix.lower()not in {'.pdf','.ofd','.png','.jpg','.jpeg'}or not re.fullmatch(r'[A-Fa-f0-9]{32}',row['invoice_guid']):raise ValueError('专项拆分须原始票据文件和完整原生GUID')
-    action=p['action'];who=form.get('expected_userid')or os.environ.get('REIMBURSEMENT_EXPECTED_USERID');group=p.get('group')
+    action=p['action'];who=request.get('account_userid')or form.get('expected_userid')or os.environ.get('REIMBURSEMENT_EXPECTED_USERID');group=p.get('group')
     if action not in {'inspect','apply','verify','recover'}or request['execute']!=(action=='apply')or group not in plan['expected_groups']or not re.fullmatch(r'[A-Za-z0-9]{2,40}',str(who))or not re.fullmatch(r'\d+',str(p.get('tab_id'))):raise ValueError('拆分须明确同案分组、本人及标签；只有apply执行')
     if form.get('review',{}).get('workflow_started'):raise ValueError('原流程尚未回到草稿，不直接改原单')
     keys=plan.get('native_keys',{}).get(group)
@@ -58,7 +58,7 @@ def run(input_path,output,recover=False):
     from correction import validate_plan
     from reimburse import begin_write
     c=read(input_path);form=checked(c['form']);checked_text(c['adapter']);validate_plan(c['plan'],form);proof(c);_,paths=bundle(c['bundle']);output=Path(output)
-    if c.get('schema')!=SCHEMA or c['split_contract']!=read(ROOT/'data/finance_split_contract.json'):raise ValueError('拆分固定合同已变')
+    if c.get('schema')!=SCHEMA or not recover and c['split_contract']!=read(ROOT/'data/finance_split_contract.json'):raise ValueError('拆分固定合同已变')
     if recover:
         from edge_runtime import read_marker,browser_lock
         from finance_backend import assert_original_transport
@@ -66,7 +66,8 @@ def run(input_path,output,recover=False):
         pending=read(paths['state'].parent/'pending_write.json');v=pending.get('verification',{})
         if pending.get('operation')!='correction:http-apply'or v.get('input')!=ref(input_path):raise ValueError('只恢复原拆分意图')
         before=prepare(c,checked(v['prepare']));old=read(v['save_receipt'])
-        if sha(old['script'])!=old.get('source_sha256')or Path(old['script']).read_text()!=script(c,'reimbursementSplitApply',{'pending_registered':True,'expected_plan':before}):raise ValueError('原拆分源码漂移')
+        from finance_frozen_recovery import original_script
+        original_script(old,script(c,'reimbursementSplitApply',{'pending_registered':True,'expected_plan':before}),error='原拆分源码漂移')
         if old.get('phase')=='script_completed':saved=old
         else:
             if old.get('phase')in {'not_dispatched','intent_prepared'}or not re.fullmatch(r'reimbursement-result-[a-f0-9]{32}',str(old.get('result_marker',''))):raise ValueError('原拆分未派发或缺marker')

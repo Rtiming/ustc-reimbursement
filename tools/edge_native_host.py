@@ -67,7 +67,7 @@ if __name__ == '__main__':
     _startup_diagnostic('python_entered')
 try:
     from platform_runtime import private_path
-    from windows_edge_bridge import STATE, MAX_REQUEST, atomic_private
+    from windows_edge_bridge import STATE, MAX_REQUEST, atomic_private, observe_foreground
     # 救援操作绕过业务队列；业务操作停滞超过上限时主机停止等待并留证。
     RESCUE_OPERATIONS = frozenset({'ping', 'tab-close', 'reload'})
     ACTIVE_STALL_SECONDS = 45.0
@@ -208,6 +208,14 @@ def serve(input_stream, output_stream):
                             atomic_private(STATE/'auth-intents'/(active['id']+'.json'),auth_record)
                         else:
                             reply = {**item, 'epoch': epoch, 'received_at': time.time()}
+                            if (sys.platform == 'win32' and active['operation'] == 'inventory'
+                                    and item.get('ok') is True and isinstance(item.get('result'), dict)):
+                                # This host shares Edge's desktop even when the caller runs in SSH Session 0.
+                                try:
+                                    foreground = observe_foreground()
+                                except OSError:
+                                    foreground = None
+                                reply['result'] = {**item['result'], 'host_foreground': foreground}
                         response_id = active['id']
                         auth_answer=active.get('answer')
                         active = None

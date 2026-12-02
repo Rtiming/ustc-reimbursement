@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 
 import test_material_review as fixture
-from material_review_model import ReviewError, asset_path, load, validate
+from material_review_model import ReviewError, asset_path, load, portable_path, validate
 from material_review_package import export_bundle, csv_bytes
 from material_review_store import append, events, state
 
@@ -262,6 +262,13 @@ class DeliveryTest(unittest.TestCase):
         for ids in (None, [], ['unknown']):
             with self.assertRaises(ReviewError):
                 export_bundle(self.ws, ids)
+
+    def test_old_windows_attachment_paths_stay_within_the_export(self):
+        legacy = r'attachments\batch\payment.pdf'
+        self.assertEqual(portable_path(legacy, subtree='attachments').as_posix(), 'attachments/batch/payment.pdf')
+        for path in (r'attachments\..\private.pdf', r'C:\attachments\file.pdf', r'originals\file.pdf'):
+            with self.subTest(path=path), self.assertRaises(ReviewError):
+                portable_path(path, subtree='attachments')
 
     def test_portable_root_escape_and_changed_bytes_rejected(self):
         path, _ = export_bundle(self.ws, mode='handoff')

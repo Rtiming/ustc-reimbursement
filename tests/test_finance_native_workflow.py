@@ -9,6 +9,18 @@ from submission import view_plan
 from reimburse import acknowledge
 import finance_native_workflow as n
 
+
+# 选项默认值使用合成配置，不读取维护者本机的专项选项。
+_option_profiles = patch('finance_options.PROFILES', Path(__file__).resolve().parent/'fixtures/synthetic_option_profiles.json')
+
+
+def setUpModule():
+    _option_profiles.start()
+
+
+def tearDownModule():
+    _option_profiles.stop()
+
 class NativeWorkflowTests(unittest.TestCase):
     def setUp(self):
         t=tempfile.TemporaryDirectory();self.addCleanup(t.cleanup);self.root=Path(t.name).resolve();self.s=AssistantService(self.root,[self.root]);self.s.new_case('test_flow');self.bundle,self.paths=self.s.resolve('test_flow');self.pending=self.paths['state'].parent/'pending_write.json';self.jobs={};self.count=0;self.started=False;self.writes=[]
@@ -60,6 +72,21 @@ class NativeWorkflowTests(unittest.TestCase):
         with self.assertRaises(Exception):self.job('bad','promise')
         with self.assertRaises(ValueError):self.job('final','applicant-agree')
         self.assertEqual(self.writes,[]);self.assertFalse(self.pending.exists())
+    def test_draft_workflow_inspect_needs_no_submit_authority_but_never_unlocks_writes(self):
+        self.plan['submit_authorized'] = False
+        self.plan['draft_options_authorized'] = True
+        self.job('draft_inspect', 'workflow-inspect')
+        result = read_json(self.jobs['draft_inspect'] / 'output.json')['result']
+        self.assertTrue(result['complete'])
+        self.assertFalse(result['system_write'])
+        self.assertEqual(self.writes, [])
+        self.assertFalse(self.pending.exists())
+        for action in ['next', 'promise', 'department']:
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, '明确授权'):
+                self.job('blocked_' + action, action)
+        self.assertEqual(self.writes, [])
+        self.assertFalse(self.pending.exists())
+
     def test_business_correction_blocks_submission_but_keeps_readback(self):
         case=read_json(self.paths['case']);case['decisions']=[{'status':'requires_business_correction','kind':'user_grouping_correction'}];atomic_json(self.paths['case'],case)
         from operator_support import check
@@ -70,6 +97,21 @@ class NativeWorkflowTests(unittest.TestCase):
         self.job('inspect','workflow-inspect');self.assertEqual(self.writes,[])
         case['decisions'][0]['status']='resolved';atomic_json(self.paths['case'],case)
         self.job('fixed','next');self.assertEqual(self.writes,['next'])
+
+    def test_electronic_print_target_passes_workflow_gate(self):
+        form = read_json(self.paths['form'])
+        form['delivery'] = {'originals_required': False}
+        atomic_json(self.paths['form'], form)
+        body = self.body
+        def delegate_print(c):
+            report = body(c)
+            report['original']['options']['print'] = 'Y'
+            return report
+        self.body = delegate_print
+        self.job('electronic', 'next')
+        self.assertEqual(self.writes, ['next'])
+        c = read_json(self.jobs['electronic']/'native-workflow-input.json')
+        self.assertEqual(c['effective_options']['delegate_finance_print'], {'value': True, 'source': '合成电子交付规则'})
 
     def test_pre_dispatch_options_rejection_needs_unchanged_independent_readback(self):
         runtime=self.runtime
@@ -95,6 +137,23 @@ class NativeWorkflowTests(unittest.TestCase):
             atomic_json(saved_path,original)
         acknowledge(self.paths,self.jobs['next_read']/'output.json','完整原单未变，原生选项检查派发前拒绝','not_applied')
         self.assertFalse(self.pending.exists())
+
+    def test_promise_acknowledgement_checked_locally_before_queue(self):
+        sha='6'*64
+        prepare={'result':{'environment':{'0-Is_ChengNuoShu':'Y'},'promise_sha256':sha}}
+        with self.assertRaises(ValueError) as ctx:n.require_promise_acknowledgement({},prepare)
+        self.assertIn(sha,str(ctx.exception))
+        with self.assertRaises(ValueError):n.require_promise_acknowledgement({'promise_sha256':'0'*64},prepare)
+        n.require_promise_acknowledgement({'promise_sha256':sha},prepare)
+        n.require_promise_acknowledgement({},{'result':{'environment':{'0-Is_ChengNuoShu':'N'},'promise_sha256':sha}})
+
+    def test_missing_promise_acknowledgement_is_pre_dispatch_only_without_writes(self):
+        base={'phase':'script_completed','result':{'ok':False,'state':'rejected_before_dispatch','error':'WORKFLOW_API_EXACT_PROMISE_ACKNOWLEDGEMENT_REQUIRED',
+              'system_write':False,'save_dispatched':False,'steps':[],'requests':[]}}
+        self.assertTrue(n.rejected_before_dispatch(base))
+        for key,value in [('system_write',True),('save_dispatched',True),('steps',[{'caption':'x'}]),('requests',[{'endpoint':'w'}]),('error','OTHER')]:
+            bad=copy.deepcopy(base);bad['result'][key]=value
+            with self.subTest(key=key):self.assertFalse(n.rejected_before_dispatch(bad))
 
     def test_completed_next_parse_failure_is_not_submission_and_needs_full_readback(self):
         runtime=self.runtime
@@ -147,7 +206,7 @@ class NativeWorkflowTests(unittest.TestCase):
         def missing(c):
             result=body(c);result['original']['options']['print']='Y';return result
         self.body=missing
-        with self.assertRaisesRegex(ValueError,'打印选项'):self.job('no_options','next')
+        with self.assertRaisesRegex(ValueError,'有效的合同及打印选项'):self.job('no_options','next')
         self.assertFalse(self.pending.exists());self.assertEqual(self.writes,[])
 
     def test_captured_department_callback_continues_original_promise(self):

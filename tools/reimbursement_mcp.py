@@ -11,11 +11,18 @@ from mcp.server import MCPServer
 from mcp.types import ToolAnnotations
 from mcp.server.mcpserver.exceptions import ToolError, ResourceError
 from assistant_api import AssistantService, PROJECT
-from assistant_contract import CASE_PROFILES, CAPABILITY_INTENTS, DOCS, REGISTERED_PHASES
+from assistant_contract import FLOW_METHODS, FLOW_SECTIONS, FLOW_INDEX_ACTIONS, validate_flow
+from flow_ledger import db as flow_db
+from flow_ledger.store import FlowError
+from assistant_contract import CASE_PROFILES, CAPABILITY_INTENTS, DOCS, REGISTERED_PHASES, SERVICE_PURPOSES
+FlowView = Literal[tuple(flow_db.QUERYABLE)]
+FlowSection = Literal[tuple(FLOW_SECTIONS)]
+FlowIndexAction = Literal[tuple(FLOW_INDEX_ACTIONS)]
 CaseProfile = Literal[tuple(CASE_PROFILES)]
 CapabilityIntent = Literal[tuple(CAPABILITY_INTENTS)]
 GuideTopic = Literal[tuple(DOCS)]
 RegisteredPhase = Literal[tuple(REGISTERED_PHASES)]
+ServicePurpose = Literal[tuple(SERVICE_PURPOSES)]
 from submission import ACTIONS as SUBMISSION_ACTIONS
 SubmissionAction = Literal[tuple(SUBMISSION_ACTIONS)]
 
@@ -25,7 +32,7 @@ def expected_errors(fn):
     @wraps(fn)
     def wrapped(*args, **kwargs):
         try: return fn(*args, **kwargs)
-        except (ValueError, OSError, KeyError, TypeError, RuntimeError) as e:
+        except (ValueError, OSError, KeyError, TypeError, FlowError, RuntimeError) as e:
             fallback = 'runtime_failure' if isinstance(e, RuntimeError) else 'invalid_input'
             raise ToolError(json.dumps({'ok': False, 'error_code': getattr(e, 'code', fallback), 'error': str(e),
                                        'next': '根据错误核对输入或读取overview/result；不要盲重试写入'}, ensure_ascii=False)) from e
@@ -34,7 +41,24 @@ def expected_errors(fn):
 
 def create_server(service, toolset='full'):
     from workspace_config import distribution_version
-    server = MCPServer('ustc-reimbursement', version=distribution_version(PROJECT), instructions=(
+    class LedgerServer(MCPServer):
+        async def call_tool(self, name, arguments, context=None):
+            method = name.removeprefix('reimbursement_')
+            if method in FLOW_METHODS:
+                try:
+                    validate_flow(getattr(service, method), arguments)
+                except (TypeError, ValueError, ArithmeticError) as exc:
+                    raise ToolError(str(exc)) from exc
+            return await super().call_tool(name, arguments, context)
+
+        async def list_tools(self):
+            tools = await super().list_tools()
+            for tool in tools:
+                if tool.name.removeprefix('reimbursement_') in FLOW_METHODS:
+                    tool.input_schema['additionalProperties'] = False
+            return tools
+
+    server = LedgerServer('ustc-reimbursement', version=distribution_version(PROJECT), instructions=(
         '先reimbursement_capabilities选择任务入口，照next_action和needed_inputs继续。办理财务先cases、overview明确case_id。'
         '使用compact工具集时，其他业务名称通过reimbursement_assist的discover/schema/call/prepare调用，不调用未暴露的工具；status接续原任务。'
         '耗时动作返回job_id，用result查询；同一操作重连保持request_id，不换号重发。'
@@ -58,19 +82,98 @@ def create_server(service, toolset='full'):
 
     @server.tool(annotations=read, structured_output=True)
     @expected_errors
+    def reimbursement_flow_query(view: FlowView, profile: str | None = None, month: str | None = None,
+                                 category: str | None = None, person: str | None = None, limit: int = 100) -> dict[str, Any]:
+        """读取最近刷新生成的白名单视图。"""
+        return service.flow_query(
+            view, profile, month, category, person, limit
+        )
+
+    @server.tool(annotations=read, structured_output=True)
+    @expected_errors
+    def reimbursement_flow_search(profile: str | None = None, q: str = '', date_from: str | None = None,
+                                  date_to: str | None = None, min_amount: str | int | float | None = None,
+                                  max_amount: str | int | float | None = None, classification: str | None = None,
+                                  category: str | None = None, account: str | None = None, channel: str | None = None,
+                                  merchant: str | None = None, include_duplicates: bool = False, limit: int = 50) -> dict[str, Any]:
+        """按日期、金额及商户筛选流水。"""
+        return service.flow_search(
+            profile, q, date_from, date_to, min_amount, max_amount, classification, category, account,
+            channel, merchant, include_duplicates, limit
+        )
+
+    @server.tool(annotations=read, structured_output=True)
+    @expected_errors
+    def reimbursement_flow_trace(key: str, profile: str | None = None) -> dict[str, Any]:
+        """按编号反查流水、费用和银行分配。"""
+        return service.flow_trace(
+            key, profile
+        )
+
+    @server.tool(annotations=read, structured_output=True)
+    @expected_errors
+    def reimbursement_flow_overview(section: FlowSection = 'summary', profile: str | None = None, year: str | None = None,
+                                    as_of: str | None = None, person: str | None = None, case_id: str | None = None,
+                                    fund: str | None = None, state: str | None = None, items: bool = False) -> dict[str, Any]:
+        """查看消费汇总、审计、覆盖、解析配置或待核提案。"""
+        return service.flow_overview(
+            section, profile, year, as_of, person, case_id, fund, state, items
+        )
+
+    @server.tool(annotations=read, structured_output=True)
+    @expected_errors
+    def reimbursement_flow_index_query(action: FlowIndexAction = 'search', profile: str | None = None, q: str = '',
+                                       ref: str = '', entity_type: str | None = None, limit: int = 50, max_hops: int = 2) -> dict[str, Any]:
+        """查询本地凭证索引、关系图和凭证缺项。"""
+        return service.flow_index_query(
+            action, profile, q, ref, entity_type, limit, max_hops
+        )
+
+    @server.tool(annotations=read, structured_output=True)
+    @expected_errors
     def reimbursement_capabilities(intent: CapabilityIntent = 'materials') -> dict[str, Any]:
-        """不知道从哪里开始先调用。材料/规范/OCR发现仅返回离线工具，不探测用户浏览器资料；财务/导出才检查正式桥接线。均不启动浏览器或改写单据。"""
+        """不知道从哪里开始先调用。business选择财务业务及待适配路线；材料/规范/OCR/业务导航仅离线发现，不探测用户浏览器资料；财务/导出才检查正式桥接线。均不启动浏览器或改写单据。"""
         result=service.capabilities(intent)
         if toolset=='compact':
             from agent_assist import compact_routes
             return compact_routes(result)
         return result
 
+    @server.tool(annotations=read, structured_output=True)
+    @expected_errors
+    def reimbursement_services(query: str = '', service_id: str | None = None,
+                               case_id: str | None = None, purpose: ServicePurpose = 'query') -> dict[str, Any]:
+        """统一财务查询与办理入口。用中文关键词找业务；purpose为查询query、准备prepare、续办resume或交付deliver。返回候选、缺项和已有正式工具的next_action；指定case_id时只核本案登记并交overview处理原任务。不会探测浏览器、新建案件、建单、提交、审批或付款；未适配业务明确返回needs_adapter。"""
+        return service.services(query, service_id, case_id, purpose)
+
     @server.tool(annotations=local, structured_output=True)
     @expected_errors
     def reimbursement_material_review(action: Literal['list','register','summary','start','open','status','doctor','stop'] = 'list', workspace: str | None = None, port: int = 8766) -> dict[str, Any]:
         """本机反馈台统一入口。list查已登记工作台；workspace须位于material-root内。register只登记入口，summary读取回复/缺项/原单去向，open启动或复用本地页面。不会建财务单、保存或提交。构建、补件、复核与导出合同见guide review。"""
         return service.material_review(action, workspace, port)
+
+    @server.tool(annotations=read, structured_output=True)
+    @expected_errors
+    def reimbursement_standards_read(library_root: str | None = None, profile_id: str | None = None,
+                                     profile_file: str | None = None) -> dict[str, Any]:
+        """读取material-root内的独立规范JSON（profile_file），或按library_root和profile_id读取已登记规范及SHA。只给library_root可列专项。"""
+        return service.standards_read(library_root, profile_id, profile_file=profile_file)
+
+    @server.tool(annotations=local, structured_output=True)
+    @expected_errors
+    def reimbursement_standards_init(library_root: str, profile_id: str, title: str,
+                                     mode: CaseProfile = 'student_activity',
+                                     execute: bool = False) -> dict[str, Any]:
+        """为新用户预览或建立全新私人规范库，含共用与专项空模板；已有目录不覆盖，不预置规则确认、账号或财务授权。"""
+        return service.standards_init(library_root, profile_id, title, mode, execute)
+
+    @server.tool(annotations=local, structured_output=True)
+    @expected_errors
+    def reimbursement_standards_add_profile(library_root: str, profile_id: str, title: str,
+                                           parent_ids: list[str] | None = None, execute: bool = False,
+                                           expected_registry_sha256: str | None = None) -> dict[str, Any]:
+        """在已有私人库追加空专项。先预览，再以原registry SHA执行；只引用已登记父模式，不覆盖已有专项或自动确认规则。"""
+        return service.standards_add_profile(library_root, profile_id, title, parent_ids, execute, expected_registry_sha256)
 
     @server.tool(annotations=local, structured_output=True)
     @expected_errors
@@ -111,27 +214,6 @@ def create_server(service, toolset='full'):
         """接续已登记整批流程。先status/预览；验证码本人填。未知结果只恢复原阶段；明细PDF和列表导出分别支持。长批次可用同合同CLI并保留进程/回执。"""
         return service.workflow(case_id, phase, execute)
 
-    @server.tool(annotations=read, structured_output=True)
-    @expected_errors
-    def reimbursement_standards_read(library_root: str | None = None, profile_id: str | None = None) -> dict[str, Any]:
-        """读取material-root内规范库；不填profile_id先列专项，选定后返回规范及SHA。不能用人名自动套旧案。"""
-        return service.standards_read(library_root, profile_id)
-
-    @server.tool(annotations=local, structured_output=True)
-    @expected_errors
-    def reimbursement_standards_init(library_root: str, profile_id: str, title: str,
-                                     mode: CaseProfile = 'student_activity',
-                                     execute: bool = False) -> dict[str, Any]:
-        """为新用户预览或建立全新私人规范库，含共用与专项空模板；已有目录不覆盖，不预置规则确认、账号或财务授权。"""
-        return service.standards_init(library_root, profile_id, title, mode, execute)
-
-    @server.tool(annotations=local, structured_output=True)
-    @expected_errors
-    def reimbursement_standards_add_profile(library_root: str, profile_id: str, title: str,
-                                           parent_ids: list[str] | None = None, execute: bool = False,
-                                           expected_registry_sha256: str | None = None) -> dict[str, Any]:
-        """在已有私人库追加空专项。先预览，再以原registry SHA执行；只引用已登记父模式，不覆盖已有专项或自动确认规则。"""
-        return service.standards_add_profile(library_root, profile_id, title, parent_ids, execute, expected_registry_sha256)
 
     @server.tool(annotations=local, structured_output=True)
     @expected_errors
@@ -141,9 +223,11 @@ def create_server(service, toolset='full'):
 
     @server.tool(annotations=read, structured_output=True)
     @expected_errors
-    def reimbursement_standards_select(library_root: str, profile_id: str, context: dict, as_of: str) -> dict[str, Any]:
-        """按本案范围和YYYY-MM-DD业务日期选已确认规则；未知、冲突及未确认分别列出，不自动取得财务授权。"""
-        return service.standards_select(library_root, profile_id, context, as_of)
+    def reimbursement_standards_select(library_root: str | None = None, profile_id: str | None = None,
+                                       *, context: dict, as_of: str,
+                                       profile_file: str | None = None) -> dict[str, Any]:
+        """按本案范围context和YYYY-MM-DD业务日期as_of选已确认规则。规范来源二选一：独立profile_file，或library_root和profile_id。"""
+        return service.standards_select(library_root, profile_id, context, as_of, profile_file=profile_file)
 
     @server.tool(annotations=read, structured_output=True)
     @expected_errors
@@ -153,15 +237,21 @@ def create_server(service, toolset='full'):
 
     @server.tool(annotations=read, structured_output=True)
     @expected_errors
-    def reimbursement_prepare_batch(library_root: str, profile_id: str, context: dict, as_of: str, data: dict, export_root: str | None = None) -> dict[str, Any]:
-        """新批次优先调用：自动选用已登记专项生成规划参数，再检查归一化材料、分单和导出计划。data不另写policy；不支持或未知规则明确阻塞，不写财务。"""
-        return service.prepare_batch(library_root, profile_id, context, as_of, data, export_root)
+    def reimbursement_prepare_batch(library_root: str | None = None, profile_id: str | None = None,
+                                     *, context: dict, as_of: str, data: dict,
+                                     export_root: str | None = None,
+                                     profile_file: str | None = None) -> dict[str, Any]:
+        """给规范来源（profile_file或library_root和profile_id）、context、as_of及归一化材料data。工具编译已支持规则，未接入的必需规则明确列出，不写财务。"""
+        return service.prepare_batch(library_root, profile_id, context, as_of, data, export_root, profile_file=profile_file)
 
     @server.tool(annotations=local, structured_output=True)
     @expected_errors
-    def reimbursement_prepare_batch_file(library_root: str, profile_id: str, context: dict, as_of: str, input_path: str, output_path: str | None = None, export_root: str | None = None) -> dict[str, Any]:
-        """大量材料优先此入口：读取已授权归一化JSON，自动按已选规范规划；可写全新JSON结果，返回摘要/缺项/SHA，模型无需把所有票据抄进参数。原输入不改，不写财务。"""
-        return service.prepare_batch_file(library_root, profile_id, context, as_of, input_path, output_path, export_root)
+    def reimbursement_prepare_batch_file(library_root: str | None = None, profile_id: str | None = None,
+                                          *, context: dict, as_of: str, input_path: str,
+                                          output_path: str | None = None,
+                                          export_root: str | None = None, profile_file: str | None = None) -> dict[str, Any]:
+        """给规范来源（profile_file或library_root和profile_id）、context、as_of及归一化材料input_path。可写全新JSON结果，原输入不改，不写财务。"""
+        return service.prepare_batch_file(library_root, profile_id, context, as_of, input_path, output_path, export_root, profile_file=profile_file)
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False), structured_output=True)
     @expected_errors
@@ -201,13 +291,30 @@ def create_server(service, toolset='full'):
         """批量导出审批后的正式报销单。merge_pdf与finance_only独立；缺省读取本批配置，最终默认false/true。默认预览，执行返回job_id后查result；中断保留原任务。"""
         return service.print_batch(case_id, request_id, merge_pdf, finance_only, output_root, sequences, execute)
 
+    @server.tool(annotations=ocr_work, structured_output=True)
+    @expected_errors
+    def reimbursement_bill_batch(case_id: str, request_id: str, expected_userid: str, output_root: str, action: str = 'export',
+                                 with_invoices: bool = False, since: str | None = None, until: str | None = None,
+                                 serials: list[str] | None = None, limit: int | None = None, scope: str = 'all',
+                                 refresh: bool = False, execute: bool = False) -> dict[str, Any]:
+        """不登记批次，按账号导出审批后的报销单并合成一个PDF（action=export，with_invoices含发票），或把挂单信息存Excel（action=pending）。财务已处理的单不打印。默认只校验参数，执行返回job_id后查result，问题在run_report里写明环节、原因和下一步。"""
+        return service.bill_batch(case_id, request_id, action, with_invoices, since, until, serials, limit, scope, refresh, output_root, expected_userid, execute)
+
     @server.tool(annotations=read, structured_output=True)
     @expected_errors
     def reimbursement_business(case_id: str, action: str, tab_id: str, expected_userid: str,
                                request_id: str, domain: str | None = None, source_job_id: str | None = None,
                                print_job_id: str | None = None, reference_serial: str | None = None, staff_query: str | None = None, notes_xtype: str | None = None) -> dict[str, Any]:
-        """固定HTTP：bills-list完整本人单据；approvals-list完整当前审批人清单（角色来自原生记录，不能推定权限）；bill-read读取基本/经费/支出/支付/审批/劳务/说明/预审/已归属票据；invoices-list读取日常票池，recognition-list读取识别明细，invoice-inventory完整读取两者用于上传后回读；upload-prepare核第一批真实原件但不上传；create-prepare核学校建单定义、模板及默认值，不创建；definitions核原生定义；basic/payments/notes/pre-review-prepare核本案原字段和变更计划，不保存；bills-export引用完整清单source_job_id导出原生EXCEL/PDF并逐单逐列核验，bills-export-recover引用原导出job只收取已生成文件；print-coverage核待投递覆盖；reference-bill-read凭同案完整本人清单source_job_id及reference_serial只读查历史单，不绑定本案或提供保存来源；domain=archive-summary保留七个完整摘要域，票据与分配另读；staff-lookup按staff_query教工号查询当前教师，不绑定单号、不保存。无点击、不审批。"""
+        """固定HTTP：bills-list完整本人单据；bill-read读取基本/经费/支出/支付/审批/劳务/说明/预审/已归属票据；domain=circulation读取“查看报销流转”的财务挂单和退回原备注；invoices-list读取日常票池，recognition-list读取识别明细，invoice-inventory完整读取两者用于上传后回读；upload-prepare核第一批真实原件但不上传；create-prepare核学校建单定义、模板及默认值，不创建；definitions核原生定义；basic/payments/notes/pre-review-prepare核本案原字段和变更计划，不保存；bills-export引用完整清单source_job_id导出原生EXCEL/PDF并逐单逐列核验，bills-export-recover引用原导出job只收取已生成文件；print-coverage核待投递覆盖；reference-bill-read凭同案完整本人清单source_job_id及reference_serial只读查历史单，不绑定本案或提供保存来源；domain=archive-summary保留七个完整摘要域，票据与分配另读；staff-lookup按staff_query教工号查询当前教师，不绑定单号、不保存。无点击、不审批。"""
         return service.business(case_id, action, tab_id, expected_userid, request_id, domain, source_job_id, print_job_id, reference_serial, staff_query, notes_xtype)
+
+    @server.tool(annotations=local, structured_output=True)
+    @expected_errors
+    def reimbursement_categories(case_id: str, action: Literal['plan'], source_job_id: str,
+                                 source_artifact_id: str, expected_revision: str,
+                                 freeze: bool = True) -> dict[str, Any]:
+        """凭同案完整category-candidates回执规划科目。默认冻结到本地form.expense_categories，freeze=false只预览。全程离线，保存及回读仍走stage categories。"""
+        return service.categories(case_id, action, source_job_id, source_artifact_id, expected_revision, freeze)
 
     @server.tool(annotations=read, structured_output=True)
     @expected_errors
@@ -235,7 +342,7 @@ def create_server(service, toolset='full'):
     @server.tool(annotations=read, structured_output=True)
     @expected_errors
     def reimbursement_cases() -> dict[str, Any]:
-        """列出项目内案件及本地状态。先明确case_id；不默认拿四川线旧案作为新案。"""
+        """列出项目内案件及本地状态。先明确case_id；不默认拿旧案作为新案。"""
         return service.cases()
 
     @server.tool(annotations=read, structured_output=True)
@@ -276,9 +383,9 @@ def create_server(service, toolset='full'):
 
     @server.tool(annotations=local, structured_output=True)
     @expected_errors
-    def reimbursement_set_explanation(case_id: str, text: str, expected_revision: str, record_only: bool = True) -> dict[str, Any]:
+    def reimbursement_set_explanation(case_id: str, text: str, expected_revision: str, record_only: bool = True, notes_xtype: str | None = None) -> dict[str, Any]:
         """原样导入已确定说明并登记正文SHA；默认只留档。已有流程只允许留档，不自动改线上说明。"""
-        return service.set_explanation(case_id, text, expected_revision, record_only)
+        return service.set_explanation(case_id, text, expected_revision, record_only, notes_xtype)
 
     @server.tool(annotations=local, structured_output=True)
     @expected_errors
@@ -330,9 +437,9 @@ def create_server(service, toolset='full'):
 
     @server.tool(annotations=live, structured_output=True)
     @expected_errors
-    def reimbursement_access(case_id: str, request_id: str, execute: bool = False, tab_id: str | None = None, action: Literal['check', 'check-page', 'check-backend', 'diagnose', 'ensure', 'new-interface', 'recover-interface', 'wake-interface', 'restore-context', 'applicant-verification-open', 'remuneration-activity-setup', 'remuneration-add-person', 'remuneration-basic-open', 'remuneration-clear-length-rejection', 'remuneration-close-person', 'remuneration-confirm-added', 'remuneration-confirm-create', 'remuneration-create-claim', 'remuneration-entry', 'remuneration-expenses-open', 'remuneration-funding-open', 'remuneration-funding-other-add', 'remuneration-funding-other-open', 'remuneration-funding-other-select', 'remuneration-funding-search', 'remuneration-inspect', 'remuneration-save', 'remuneration-readback', 'remuneration-recover', 'remuneration-lookup-person', 'remuneration-open-person', 'remuneration-payment-close', 'remuneration-payment-inspect', 'remuneration-payments-open', 'remuneration-student-category', 'remuneration-teacher-lookup'] | None = None, job_id: str | None = None, artifact_id: str | None = None, expected_userid: str | None = None, silent: bool | None = None, separate_window: bool | None = None, student_id: str | None = None, query: str | None = None, plan: dict | None = None, authority: dict | None = None, session_only: bool | None = None) -> dict[str, Any]:
-        """财务检查、登录和本案薪酬办理。full_control按授权定位财务页；new-interface可separate_window，restore-context恢复本案上下文。薪酬经SHA原件、人员查询、添加和独立清单回读后建单；添加及建单须来源job_id/artifact_id，确认只承接原pending，不重放。查guide(remuneration/execution)，仍不代其他角色审批或输入验证码。"""
-        params = {k: v for k, v in dict(tab_id=tab_id, action=action, job_id=job_id, artifact_id=artifact_id, expected_userid=expected_userid, silent=silent, separate_window=separate_window, student_id=student_id, query=query, plan=plan, authority=authority, session_only=session_only).items() if v is not None}
+    def reimbursement_access(case_id: str, request_id: str, execute: bool = False, tab_id: str | None = None, action: Literal['sessions', 'portal', 'check', 'check-page', 'check-backend', 'diagnose', 'inspect-legacy', 'open-legacy', 'check-legacy', 'inspect-legacy-overseas', 'legacy-order-lookup', 'legacy-funding-lookup', 'legacy-overseas-prepare', 'legacy-overseas-create', 'legacy-overseas-recover', 'legacy-overseas-payees', 'legacy-overseas-settlement-prepare', 'ensure', 'fresh-session', 'new-interface', 'recover-interface', 'resume-login', 'wake-interface', 'restore-context', 'applicant-verification-open', 'remuneration-activity-setup', 'remuneration-add-person', 'remuneration-basic-open', 'remuneration-clear-length-rejection', 'remuneration-close-person', 'remuneration-confirm-added', 'remuneration-confirm-create', 'remuneration-create-claim', 'remuneration-entry', 'remuneration-expenses-open', 'remuneration-funding-open', 'remuneration-funding-other-add', 'remuneration-funding-other-open', 'remuneration-funding-other-select', 'remuneration-funding-search', 'remuneration-inspect', 'remuneration-save', 'remuneration-readback', 'remuneration-recover', 'remuneration-lookup-person', 'remuneration-open-person', 'remuneration-payment-close', 'remuneration-payment-inspect', 'remuneration-payments-open', 'remuneration-student-category', 'remuneration-teacher-lookup'] | None = None, job_id: str | None = None, artifact_id: str | None = None, expected_userid: str | None = None, silent: bool | None = None, separate_window: bool | None = None, student_id: str | None = None, query: str | None = None, plan: dict | None = None, authority: dict | None = None, entry: str | None = None, session_only: bool | None = None) -> dict[str, Any]:
+        """财务检查、登录和本案薪酬办理。fresh-session退出并自动重新登录，取得空“当前单据”会话（建薪酬新单前用）。full_control按授权定位财务页；new-interface可separate_window，restore-context恢复本案上下文。薪酬经SHA原件、人员查询、添加和独立清单回读后建单；添加及建单须来源job_id/artifact_id，确认只承接原pending，不重放。查guide(remuneration/execution)，仍不代其他角色审批或输入验证码。"""
+        params = {k: v for k, v in dict(tab_id=tab_id, action=action, job_id=job_id, artifact_id=artifact_id, expected_userid=expected_userid, silent=silent, separate_window=separate_window, student_id=student_id, query=query, plan=plan, authority=authority, entry=entry, session_only=session_only).items() if v is not None}
         return service.enqueue(case_id, 'access', params, request_id, execute)
 
     @server.tool(annotations=invoice_read, structured_output=True)
@@ -356,14 +463,14 @@ def create_server(service, toolset='full'):
 
     @server.tool(annotations=live, structured_output=True)
     @expected_errors
-    def reimbursement_expense_amount(case_id: str, action: Literal['open', 'inspect', 'return', 'recover','save'], group: str, subject: str, expected_userid: str, tab_id: str, request_id: str, execute: bool = False, source_job_id: str | None = None, source_artifact_id: str | None = None, job_id: str | None = None, artifact_id: str | None = None,claims_path: str | None = None) -> dict[str, Any]:
+    def reimbursement_expense_amount(case_id: str, action: Literal['open', 'inspect', 'return', 'recover','save'], group: str, subject: str, expected_userid: str, tab_id: str, request_id: str, execute: bool = False, source_job_id: str | None = None, source_artifact_id: str | None = None, job_id: str | None = None, artifact_id: str | None = None,claims_path: str | None = None,group_key: str | None = None) -> dict[str, Any]:
         """检查或调整同案报销项金额。先inspect冻结可见分组及原生定义；open/return各留pending并独立inspect后ack staged。save须同案已打开窗口的完整独立检查及claims_path逐票来源，重算准备，只保存一次已适配的41分支；先独立回读分组总额ack saved，再重新打开核对逐票持久金额。recover只读原open/return标记，不重放。JSON使用enqueue operation=expense_amount。"""
-        return service.expense_amount(case_id, action, group, subject, expected_userid, tab_id, request_id, execute, source_job_id, source_artifact_id, job_id, artifact_id,claims_path)
+        return service.expense_amount(case_id, action, group, subject, expected_userid, tab_id, request_id, execute, source_job_id, source_artifact_id, job_id, artifact_id,claims_path,group_key)
 
     @server.tool(annotations=live, structured_output=True)
     @expected_errors
-    def reimbursement_invoice_retry(case_id: str, action: Literal['inspect', 'preview', 'refresh', 'reidentify', 'cleanup', 'confirm', 'readback', 'recover'], tab_id: str, request_id: str, execute: bool = False, expected_userid: str | None = None, grid: Literal['53', '113'] | None = None, target_guids: list[str] | None = None, target_filecodes: list[str] | None = None, planned_action: Literal['refresh', 'reidentify', 'cleanup'] | None = None, targets: list[dict[str, str]] | None = None, source_job_id: str | None = None, source_artifact_id: str | None = None, pool_job_id: str | None = None, pool_artifact_id: str | None = None, recognition_job_id: str | None = None, recognition_artifact_id: str | None = None, inspection_job_id: str | None = None, inspection_artifact_id: str | None = None, plan_job_id: str | None = None, plan_artifact_id: str | None = None, receipt_job_id: str | None = None, receipt_artifact_id: str | None = None, job_id: str | None = None, artifact_id: str | None = None) -> dict[str, Any]:
-        """异常票据固定HTTP：inspect完整读取本人53/113及动作定义；preview按同案原件SHA/票号/原生ID冻结范围。cleanup仅登记清理意图，不删除；新发inspect后confirm才一次删除明确异常记录。正常/已绑定/无错误记录受保护。readback引用原confirm或其原marker恢复及两个新完整查询，ack-write核目标消失和非目标ID保留后清pending；明确服务端拒绝须完整回读未变化才可not_applied。recover只读原marker，不重发。refresh为HTTP查询，system_write=false；单票重识别先核原生检查和源文件确认，再调用固定OCR接口一次，独立回读正常认证或needs_correction；处理中不解pending，不退回旧控件。不释放他人预约，不自动重传。"""
+    def reimbursement_invoice_retry(case_id: str, action: Literal['inspect', 'preview', 'refresh', 'reidentify', 'cleanup', 'release', 'confirm', 'readback', 'recover'], tab_id: str, request_id: str, execute: bool = False, expected_userid: str | None = None, grid: Literal['53', '113'] | None = None, target_guids: list[str] | None = None, target_filecodes: list[str] | None = None, planned_action: Literal['refresh', 'reidentify', 'cleanup', 'release'] | None = None, targets: list[dict[str, str]] | None = None, source_job_id: str | None = None, source_artifact_id: str | None = None, pool_job_id: str | None = None, pool_artifact_id: str | None = None, recognition_job_id: str | None = None, recognition_artifact_id: str | None = None, inspection_job_id: str | None = None, inspection_artifact_id: str | None = None, plan_job_id: str | None = None, plan_artifact_id: str | None = None, receipt_job_id: str | None = None, receipt_artifact_id: str | None = None, job_id: str | None = None, artifact_id: str | None = None) -> dict[str, Any]:
+        """异常票据固定HTTP：inspect完整读取本人53/113及动作定义；preview按同案原件SHA/票号/原生ID冻结范围。cleanup仅登记清理意图，不删除；新发inspect后confirm才一次删除明确异常记录。正常/已绑定/无错误记录受保护。readback引用原confirm或其原marker恢复及两个新完整查询，ack-write核目标消失和非目标ID保留后清pending；明确服务端拒绝须完整回读未变化才可not_applied。recover只读原marker，不重发。refresh为HTTP查询，system_write=false；单票重识别先核原生检查和源文件确认，再调用固定OCR接口一次，独立回读正常认证或needs_correction；处理中不解pending，不退回旧控件。不释放他人预约，不自动重传。 release仅按本案登记授权冻结正常已认证的53目标；confirm一次派发，双库存回读逐行核对并独立登记。"""
         return service.invoice_retry(case_id, action, tab_id, request_id, execute,
             expected_userid, grid, target_guids, target_filecodes, planned_action, targets, source_job_id, source_artifact_id,
             pool_job_id, pool_artifact_id, recognition_job_id, recognition_artifact_id, inspection_job_id, inspection_artifact_id,
@@ -380,15 +487,30 @@ def create_server(service, toolset='full'):
 
     @server.tool(annotations=live, structured_output=True)
     @expected_errors
-    def reimbursement_stage(case_id: str, stage: Literal['basic', 'funding', 'categories', 'expenses', 'payments', 'notes', 'pre-review', 'no-contract', 'audit', 'review'], request_id: str, execute: bool = False, tab_id: str | None = None,noop_only: bool = False) -> dict[str, Any]:
-        """草稿单阶段计划/执行；basic/funding/expenses/payments/notes/pre-review走固定HTTP，各阶段范围见business指南。execute=true需当前tab_id和本案账号参数；单次保存后business bill-read独立回读，再record_result，不重放未知写入。真实变更保存尚待验收。"""
-        return service.enqueue(case_id, 'stage', {'stage': stage, 'tab_id': tab_id,'noop_only':noop_only}, request_id, execute)
+    def reimbursement_stage(case_id: str, stage: Literal['basic', 'funding', 'categories', 'expenses', 'payments', 'notes', 'pre-review', 'options', 'no-contract', 'audit', 'review'], request_id: str, execute: bool = False, tab_id: str | None = None,noop_only: bool = False, warning_job_id: str | None = None) -> dict[str, Any]:
+        """草稿单阶段计划/执行；basic/funding/expenses/payments/notes/pre-review走固定HTTP，各阶段范围见business指南。options核对有来源的有效选项，只写差异并独立回读。execute=true需当前tab_id和本案账号参数；其他阶段单次保存后business bill-read独立回读，再record_result，不重放未知写入。warning_job_id仅接同案原经费预算提示，须已有逐项用户确认；确认响应不代表经费已保存。"""
+        parameters = {'stage': stage, 'tab_id': tab_id}
+        if warning_job_id is not None:
+            if stage!='funding' or not execute or noop_only:
+                raise ValueError('warning_job_id仅用于本案原经费预算提示的明确确认续办')
+            parameters['warning_job_id'] = warning_job_id
+        else:
+            parameters['noop_only'] = noop_only
+        return service.enqueue(case_id, 'stage', parameters, request_id, execute)
 
     @server.tool(annotations=live, structured_output=True)
     @expected_errors
-    def reimbursement_invoice(case_id: str, action: Literal['open-pool', 'open-upload', 'upload', 'upload-resume','upload-release', 'upload-recognize','upload-recognize-resume','upload-recover-recognition','nonvat-inspect','nonvat-save','nonvat-readback','nonvat-recover','nonvat-select','allowance-inspect','allowance-prepare','allowance-create','allowance-readback','allowance-recover','draft-cancel-prepare','draft-cancel','draft-cancel-recover','domestic-allowance-inspect','domestic-travel-add-prepare','domestic-travel-add-save','domestic-travel-add-recover','domestic-allowance-edit-prepare','domestic-allowance-edit-save','domestic-allowance-edit-recover','domestic-allowance-finalize', 'read', 'save-upload', 'create-draft','resume-draft'], request_id: str, execute: bool = False, tab_id: str | None = None, start: int = 0, count: int = 10, job_id: str | None = None) -> dict[str, Any]:
+    def reimbursement_invoice(case_id: str, action: Literal['attachments-save','attachments-readback','attachments-recover','attachments-resume','open-pool', 'open-upload', 'upload', 'upload-resume','upload-release', 'upload-recognize','upload-recognize-resume','upload-recover-recognition','nonvat-inspect','nonvat-save','nonvat-readback','nonvat-recover','nonvat-select','allowance-inspect','allowance-prepare','allowance-create','allowance-readback','allowance-recover','draft-cancel-prepare','draft-cancel','draft-cancel-recover','domestic-allowance-inspect','domestic-travel-add-prepare','domestic-travel-add-save','domestic-travel-add-recover','domestic-allowance-edit-prepare','domestic-allowance-edit-save','domestic-allowance-edit-recover','domestic-allowance-finalize', 'read', 'save-upload', 'create-draft','resume-draft'], request_id: str, execute: bool = False, tab_id: str | None = None, start: int = 0, count: int = 10, job_id: str | None = None, repair_baseline_job_id: str | None = None, reuse_source: dict[str,str] | None = None) -> dict[str, Any]:
         """upload按来源SHA分块HTTP上传并一次保存，每批1至10份、每份≤5MiB。upload-resume只接原job及未发出的子阶段。upload-recognize引用原upload job，接续已保存PDF/OFD的原生识别，保留原pending；upload-recognize-resume引用原识别job，只发尚未准备的目标，未知请求不重发。随后business invoice-inventory完整独立回读及ack-write。create-draft核本案冻结选择、原件审核和学校分支后单次创建；完整GUID/金额回读后bind-serial。resume-draft只读原marker，不重建。未迁移写动作禁止点击回退。"""
         p={'action':action,'tab_id':tab_id}
+        if action in {'attachments-save','attachments-readback','attachments-recover','attachments-resume'}:
+            if job_id is not None:p['job_id']=job_id
+            if repair_baseline_job_id is not None:
+                if action!='attachments-save':raise ValueError('空附件基线只用于错绑关联修复保存')
+                p['repair_baseline_job_id']=repair_baseline_job_id
+            if reuse_source is not None:p['reuse_source']=reuse_source
+            return service.enqueue(case_id,'invoice',p,request_id,execute)
+        if repair_baseline_job_id is not None or reuse_source is not None:raise ValueError('附件复用和空附件基线只用于补充附件')
         original_actions={'upload-resume','resume-draft','upload-recognize','upload-recognize-resume','upload-recover-recognition','nonvat-readback','nonvat-recover','allowance-prepare','allowance-create','allowance-readback','allowance-recover','draft-cancel','draft-cancel-recover','domestic-travel-add-save','domestic-travel-add-recover','domestic-allowance-edit-save','domestic-allowance-edit-recover'}
         if action in original_actions:p['job_id']=job_id
         elif action in {'upload','nonvat-save','domestic-travel-add-prepare','domestic-allowance-edit-prepare'}:
@@ -400,7 +522,7 @@ def create_server(service, toolset='full'):
     @server.tool(annotations=live, structured_output=True)
     @expected_errors
     def reimbursement_correction(case_id: str, action: Literal['check', 'inspect', 'recover', 'verify', 'apply', 'begin', 'open', 'select', 'update', 'save', 'return', 'remark', 'basic', 'basic-read', 'basic-close', 'drafts', 'resume', 'returned-prepare', 'returned-open', 'returned-confirm', 'returned-recover'], plan: dict, request_id: str, execute: bool = False, tab_id: str | None = None, group: str = '', key: str = '', kind: str = '', job_id: str | None = None, artifact_id: str | None = None) -> dict[str, Any]:
-        """退回原单续编及逐票拆分。returned-*用空plan：prepare核本人拒绝原单；open引用prepare；学校明确确认后confirm引用原open；recover只读原marker。同号草稿独立回读后才更新本地流程标记，不新建、不审批。专项拆分plan含原件SHA、GUID、人员、往返用途、经费与限额，仍须独立verify/ack-write。"""
+        """退回原单续编及逐票拆分。returned-*用空plan：prepare核本人拒绝(-3/578)或尚未审批申请人508节点(-2/508)原单；open引用prepare（存在活跃流程实例时同步执行W71修改关闭流程）；学校明确确认后confirm引用原open；recover只读原marker。同号草稿（及-2/508的待审清空）独立回读后才更新本地流程标记，不新建、不审批。专项拆分plan含原件SHA、GUID、人员、往返用途、经费与限额，仍须独立verify/ack-write。"""
         if action.startswith('returned-'):
             if plan or group or key or kind or artifact_id:raise ValueError('退回原单接续仅空plan、当前tab及原job_id')
             return service.enqueue(case_id,'correction',{'action':action,'tab_id':tab_id,**({'job_id':job_id}if job_id else{})},request_id,execute)
@@ -415,7 +537,7 @@ def create_server(service, toolset='full'):
     @server.tool(annotations=live, structured_output=True)
     @expected_errors
     def reimbursement_submission(case_id: str, action: SubmissionAction, plan: dict, request_id: str, execute: bool = False, tab_id: str | None = None,job_id: str | None = None,artifact_id: str | None = None) -> dict[str, Any]:
-        """inspect/options已接固定HTTP：完整合同/打印及其他辅助证据分组，保存后新的inspect再ack-write；无点击回退。其他流程写节点仍按迁移表核对。按本案明确授权逐步办理同号单据；applicant-agree另须applicant_agreement_authorized、意见同意及当前账号，限申请人508节点；验证码留现场，不代领导审批或付款。"""
+        """inspect/options已接固定HTTP：完整合同/打印及其他辅助证据分组，保存后新的inspect再ack-write；无点击回退。其他流程写节点仍按迁移表核对。按本案明确授权逐步办理同号单据；applicant-agree/applicant-reject另须各自逐单SHA授权、明确意见（同意或拒绝及reject_reason）及当前账号，限申请人508节点；验证码留现场，不代领导审批或付款。"""
         return service.enqueue(case_id, 'submission', {'action': action, 'plan': plan, 'tab_id': tab_id,'job_id':job_id,'artifact_id':artifact_id}, request_id, execute)
 
     @server.tool(annotations=read, structured_output=True)

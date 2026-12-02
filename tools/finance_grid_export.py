@@ -38,7 +38,7 @@ def command(service,request,folder):
             raise ValueError('原导出尚无明确已生成的同账号文件，只恢复原marker')
         frozen(folder/'recovery-source.json',{'job_id':job,'input_sha256':hashlib.sha256((source_folder/'native-grid-export-input.json').read_bytes()).hexdigest(),
             'begin_sha256':hashlib.sha256((source_folder/'grid-begin.json').read_bytes()).hexdigest(),'no_regeneration':True})
-        return [service.python,str(ROOT/'tools/finance_grid_export.py'),'--input',str(source_folder/'native-grid-export-input.json'),'--output',str(folder/'output.json')]
+        return [service.python,str(ROOT/'tools/finance_grid_export.py'),'--input',str(source_folder/'native-grid-export-input.json'),'--output',str(folder/'output.json'),'--recover']
     if prior['operation']!='business' or prior['parameters'].get('action')!='bills-list' or status['status']!='completed':
         raise ValueError('原生导出须引用同案已完成的完整HTTP清单')
     matches=[a for a in status['artifacts']if a['name']=='output.json']
@@ -131,15 +131,26 @@ def validate_pdf(path,expected):
     return validate_rows([[clean(value)for value in row]for row in actual],normalized)
 
 
-def run(input_path,output,runtime=None):
-    config=json.loads(input_path.read_text());folder=input_path.parent
+def run(input_path,output,runtime=None,*,recover=False):
+    from finance_frozen_recovery import frozen_bytes, original_script
+    folder=input_path.parent
+    if recover:
+        binding=json.loads(Path(output).with_name('recovery-source.json').read_text())
+        if binding.get('job_id')!=folder.name or binding.get('no_regeneration') is not True:
+            raise ValueError('只恢复已登记的原导出')
+        config=json.loads(frozen_bytes(input_path,binding['input_sha256']))
+        begin=json.loads(frozen_bytes(folder/'grid-begin.json',binding['begin_sha256']))
+        if begin.get('phase')!='script_completed' or begin.get('result',{}).get('ok') is not True:
+            raise ValueError('原导出未完成，不重新生成')
+    else:
+        config=json.loads(input_path.read_text())
     if config.get('schema')!='ustc-native-grid-export-v1':raise ValueError('原生导出输入合同不符')
     # 派发前确认消费者可用，不能先下载后才发现缺依赖。
     if config['export_format']=='EXCEL':import xlrd
     else:import pymupdf
     from finance_http import source
     adapter=folder/'native-grid-export-adapter.js';code=adapter.read_text()
-    if code!=source('grid-export'):raise ValueError('原导出源码已变化，只恢复原任务')
+    if not recover and code!=source('grid-export'):raise ValueError('原导出源码已变化，只恢复原任务')
     runtime=runtime or subprocess.run
     def call(action,**extra):
         suffix=action+('-'+str(extra['offset'])if 'offset'in extra else '')
@@ -147,7 +158,7 @@ def run(input_path,output,runtime=None):
         c={**config,'action':action,**extra};text='(async()=>{\n'+code+'\nreturn await reimbursementGridExportApi('+json.dumps(c,ensure_ascii=False)+');})()'
         if receipt.exists():
             old=json.loads(receipt.read_text())
-            if script.read_text()!=text or old.get('source_sha256')!=hashlib.sha256(text.encode()).hexdigest():raise ValueError('原导出子任务源码不同')
+            original_script(old,text,path=script,error='原导出子任务源码不同')
             if old.get('phase')=='script_completed' and old.get('result',{}).get('ok')is True:return old['result']
             if (action=='begin' or old.get('phase')!='not_dispatched' or old.get('operation_kind')!='read'
                     or old.get('result',{}).get('injection_acknowledged')is not False
@@ -159,7 +170,9 @@ def run(input_path,output,runtime=None):
                 if (recovered.get('phase')!='script_completed' or recovered.get('result',{}).get('ok')is not True
                         or recovered.get('source_sha256')!=hashlib.sha256(text.encode()).hexdigest()):raise ValueError('原绑定恢复子任务尚未确认')
                 return recovered['result']
-        else:script.write_text(text,encoding='utf-8',newline='\n');script.chmod(0o600)
+        else:
+            if recover and action=='begin':raise ValueError('缺少原生成回执，不重新生成')
+            script.write_text(text,encoding='utf-8',newline='\n');script.chmod(0o600)
         from registered_page_owner import RegisteredPageOwner
         RegisteredPageOwner.before_child_dispatch(config['tab_id'])
         result=runtime([sys.executable,str(ROOT/'tools/edge_runtime.py'),str(script),'--output',str(receipt),
@@ -190,4 +203,4 @@ def run(input_path,output,runtime=None):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--input',type=Path,required=True);p.add_argument('--output',type=Path,required=True)
-    a=p.parse_args();raise SystemExit(run(a.input,a.output))
+    p.add_argument('--recover',action='store_true');a=p.parse_args();raise SystemExit(run(a.input,a.output,recover=a.recover))

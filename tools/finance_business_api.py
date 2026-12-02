@@ -6,15 +6,30 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
-ACTIONS = ('approval-context', 'approval-history', 'approval-log', 'approval-filters', 'approvals-list', 'bills-list', 'bill-read', 'reference-bill-read', 'staff-lookup', 'invoices-list', 'recognition-list', 'invoice-inventory', 'upload-prepare', 'create-prepare', 'definitions', 'print-coverage', 'basic-prepare', 'payments-prepare', 'notes-prepare', 'pre-review-prepare', 'bills-export', 'bills-export-recover', 'categories-prepare', 'category-candidates', 'funding-prepare', 'expenses-prepare')
-DOMAINS = ('bills', 'details', 'basic', 'funding', 'payments', 'categories', 'submission', 'approval', 'invoices', 'recognition', 'invoice_edit', 'remuneration', 'notes', 'pre_review', 'used_invoices','invoice_allocations','travel')
-READ_DOMAINS = ('basic', 'funding', 'payments', 'categories', 'submission', 'remuneration', 'notes', 'pre_review', 'used_invoices','invoice_allocations','travel')
+ACTIONS = ('approval-history', 'approval-log', 'approval-filters', 'approvals-list', 'bills-list', 'bill-read', 'reference-bill-read', 'staff-lookup', 'invoices-list', 'recognition-list', 'invoice-inventory', 'upload-prepare', 'create-prepare', 'definitions', 'print-coverage', 'basic-prepare', 'payments-prepare', 'payments-validate', 'notes-prepare', 'pre-review-prepare', 'bills-export', 'bills-export-recover', 'categories-prepare', 'category-candidates', 'funding-prepare', 'expenses-prepare')
+DOMAINS = ('bills', 'details', 'circulation', 'basic', 'funding', 'payments', 'categories', 'submission', 'approval', 'invoices', 'recognition', 'invoice_edit', 'remuneration', 'notes', 'pre_review', 'used_invoices','invoice_allocations','travel')
+READ_DOMAINS = ('basic', 'funding', 'payments', 'categories', 'submission', 'circulation', 'remuneration', 'notes', 'pre_review', 'used_invoices','invoice_allocations','travel')
 REFERENCE_SUMMARY_DOMAINS = ('basic', 'funding', 'payments', 'categories', 'submission', 'notes', 'pre_review')
+
+
+def payment_read_interval(case_path):
+    value=json.loads(Path(case_path).read_text()).get('material_context',{}).get('finance_read_policy',{}).get('payment_binding_interval_ms',0)
+    if type(value)is not int or value not in {0,200,1000,2000}:
+        raise ValueError('支付读取间隔仅支持0、200、1000或2000毫秒，不接受任意执行参数')
+    return value
+
+
+def payment_read_recoveries(case_path):
+    value=json.loads(Path(case_path).read_text()).get('material_context',{}).get('finance_read_policy',{}).get('payment_read_recovery_attempts',0)
+    if type(value)is not int or value not in {0,1,2}:raise ValueError('支付只读连接恢复仅支持0、1或2次')
+    return value
 
 
 def valid_notes_xtype(value, serial=None):
     if not isinstance(value,str) or len(value)>120:return False
     parts=value.split('&')
+    if len(parts)==2 and parts[1]=='TRIPTOURNOCLOSE':
+        return bool(re.fullmatch(r'TRIPTOURNOCLOSE-[0-9]{1,20}',parts[0])) and (serial is None or parts[0]=='TRIPTOURNOCLOSE-'+serial)
     if len(parts)!=2 or not all(re.fullmatch(r'[A-Za-z0-9_\u4e00-\u9fff|]+',p)for p in parts):return False
     if parts[0]==parts[1] and '|'not in parts[0]:return True
     return parts[1]=='CHECK_DW' and bool(re.fullmatch(r'CHECK_DW\|[0-9]{1,20}',parts[0])) and (serial is None or parts[0]=='CHECK_DW|'+serial)
@@ -35,7 +50,7 @@ def validate(parameters):
             raise ValueError('单据读取须选已登记读取业务域：' + '、'.join(READ_DOMAINS))
     elif parameters.get('domain') is not None:
         raise ValueError('清单查询不接受业务域参数')
-    if parameters['action'] in {'reference-bill-read','approval-log','approval-context'}:
+    if parameters['action'] in {'reference-bill-read','approval-log'}:
         if (not isinstance(parameters.get('source_job_id'), str)
                 or not re.fullmatch(r'j_[a-f0-9]{24}', parameters['source_job_id'])
                 or not isinstance(parameters.get('reference_serial'), str)
@@ -50,7 +65,7 @@ def validate(parameters):
             raise ValueError('覆盖核验须引用本案完整清单及打印任务')
     elif any(parameters.get(k) is not None for k in ('source_job_id', 'print_job_id')):
         raise ValueError('此动作不接受来源任务参数')
-    if parameters['action'] not in {'reference-bill-read','approval-log','approval-context'} and parameters.get('reference_serial') is not None:
+    if parameters['action'] not in {'reference-bill-read','approval-log'} and parameters.get('reference_serial') is not None:
         raise ValueError('只有参考单读取接受reference_serial，不能覆盖本案单号')
     if parameters['action']=='staff-lookup':
         q=parameters.get('staff_query')
@@ -109,18 +124,40 @@ def reference_context(service, request):
                     'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()})
 
 
+def category_candidate_input(form, userid, tab, *, health=False):
+    from finance_native_stage import category_contracts, stage_contract
+    from validate_config import money, validate_context
+    validate_context(form)
+    if form.get('system_mode', 'daily') != 'daily':
+        raise ValueError('普通费用分类候选仅适用于日常报销')
+    if (not isinstance(userid, str) or not re.fullmatch(r'[A-Za-z0-9]{2,40}', userid)
+            or form.get('expected_userid') not in (None, '', userid)
+            or not isinstance(tab, str) or not re.fullmatch(r'\d+', tab)):
+        raise ValueError('分类候选须绑定本案账号和标签')
+    return {**category_contracts(), 'categories_contract': stage_contract('categories'),
+            'case_id': form['case_id'], 'serial': form['serial'],
+            'expected_amount': str(money(form['amount']).quantize(money('0.01'))),
+            'expected_userid': userid, 'tab_id': tab, 'category_health': health}
+
+
 def command(service, request, folder):
     parameters = validate(request['parameters'])
     if request['execute']:
         raise ValueError('此底层查询动作不接受execute')
-    if parameters['action']in {'categories-prepare','category-candidates','funding-prepare','expenses-prepare'}:
-        from finance_native_stage import freeze_input
-        bundle,paths=service.resolve(request['case_id'])
-        stage='categories'if parameters['action']=='category-candidates'else parameters['action'].removesuffix('-prepare')
-        path=freeze_input(bundle,paths,{**request,'parameters':{'stage':stage,'tab_id':parameters['tab_id']}},folder)
-        config=json.loads(path.read_text());config['expected_userid']=parameters['expected_userid']
+    if parameters['action'] in {'categories-prepare', 'category-candidates', 'funding-prepare', 'expenses-prepare'}:
         from finance_http import source
-        method='reimbursementCategoriesCandidates'if parameters['action']=='category-candidates'else'reimbursement'+stage.title()+'Prepare'
+        from finance_native_stage import freeze_input
+        bundle, paths = service.resolve(request['case_id'])
+        if parameters['action'] == 'category-candidates':
+            form = json.loads(paths['form'].read_text(encoding='utf-8'))
+            config = category_candidate_input(form, parameters['expected_userid'], parameters['tab_id'])
+            stage, method = 'categories', 'reimbursementCategoriesCandidates'
+        else:
+            stage = parameters['action'].removesuffix('-prepare')
+            path = freeze_input(bundle, paths, {**request,'parameters':{'stage':stage,'tab_id':parameters['tab_id']}},folder)
+            config = json.loads(path.read_text())
+            config['expected_userid'] = parameters['expected_userid']
+            method = 'reimbursement'+stage.title()+'Prepare'
         script='(async()=>{\n'+source(stage)+'\nreturn await '+method+'('+json.dumps(config,ensure_ascii=False)+');\n})()'
         target=folder/'categories-read.js'
         if target.exists():
@@ -175,10 +212,13 @@ def command(service, request, folder):
             path.write_text(encoded,encoding='utf-8',newline='\n'); path.chmod(0o600)
         return [service.python, str(ROOT / 'tools/print_coverage.py'), '--input', str(path), '--output', str(folder / 'output.json')]
     config = {**parameters, 'case_id': request['case_id']}
-    if parameters['action']in {'approval-log','approval-context'}:
+    if parameters.get('domain')=='payments' or parameters['action'] in {'payments-prepare','payments-validate'}:
+        config['payment_binding_interval_ms']=payment_read_interval(service.resolve(request['case_id'])[1]['case'])
+        config['read_recovery_attempts']=payment_read_recoveries(service.resolve(request['case_id'])[1]['case'])
+    if parameters['action']=='approval-log':
         from finance_approval_read import source_context
         config['approval_target']=source_context(service,request)
-        config['contracts']=[c for c in json.loads((ROOT/'data/finance_business_contracts.json').read_text())['domains']['submission'] if c['funcno'] in ({'109','1816'} if parameters['action']=='approval-context' else {'1816'})]
+        config['contracts']=[c for c in json.loads((ROOT/'data/finance_business_contracts.json').read_text())['domains']['submission'] if c['funcno']=='1816']
         config['approval_history_contracts']=json.loads((ROOT/'data/finance_business_contracts.json').read_text())['domains']['approval_history']
     if parameters['action']=='staff-lookup':
         config['basic_contract']=json.loads((ROOT/'data/finance_basic_contract.json').read_text())
@@ -196,7 +236,7 @@ def command(service, request, folder):
     if parameters['action']=='invoice-inventory':
         domains=json.loads((ROOT/'data/finance_business_contracts.json').read_text())['domains']
         config['contracts']={name:domains[name]for name in ['invoices','recognition']}
-    if parameters['action'] in {'bill-read', 'basic-prepare', 'payments-prepare', 'notes-prepare', 'pre-review-prepare'}:
+    if parameters['action'] in {'bill-read', 'basic-prepare', 'payments-prepare', 'payments-validate', 'notes-prepare', 'pre-review-prepare'}:
         from validate_config import load_context, money
         _, paths = service.resolve(request['case_id'])
         form = load_context(paths['form'])
@@ -205,28 +245,30 @@ def command(service, request, folder):
         config.update(serial=form['serial'], expected_amount=str(money(form['amount']).quantize(money('0.01'))))
         if parameters.get('notes_xtype') is not None and not valid_notes_xtype(parameters['notes_xtype'],form['serial']):
             raise ValueError('事项定位不属于本案原单')
-        domain = parameters['action'].removesuffix('-prepare').replace('-','_') if parameters['action'].endswith('-prepare') else parameters['domain']
+        domain = 'payments' if parameters['action']=='payments-validate' else parameters['action'].removesuffix('-prepare').replace('-','_') if parameters['action'].endswith('-prepare') else parameters['domain']
         config['contracts'] = json.loads((ROOT / 'data/finance_business_contracts.json').read_text())['domains'][domain]
         if parameters['action'] == 'basic-prepare':
             from validate_config import load_basic
             config['basic'] = load_basic(paths['form'])['basic']
             config['basic_contract'] = json.loads((ROOT / 'data/finance_basic_contract.json').read_text())
     if parameters['action'] == 'notes-prepare':
-        from validate_config import load
-        config['explanations'] = load(paths['form']).get('explanations')
+        from validate_config import load_stage
+        config['explanations'] = load_stage(paths['form'], 'notes').get('explanations')
         config['notes_contract'] = json.loads((ROOT / 'data/finance_notes_contract.json').read_text())
-    if parameters['action']=='payments-prepare':
-        from validate_config import load
-        config['payments']=load(paths['form'])['payments']
+    if parameters['action']in {'payments-prepare','payments-validate'}:
+        from validate_config import load_stage
+        config['payments']=load_stage(paths['form'], 'payments')['payments']
+        from finance_settlement_reference import resolve as settlement_references
+        config['payments']=settlement_references(service,request['case_id'],config['payments'],parameters['expected_userid'])
         config['payments_contract']=json.loads((ROOT/'data/finance_payments_contract.json').read_text())
         if any(p.get('mode')=='corporate_card'for p in config['payments']):config['card_contract']=json.loads((ROOT/'data/finance_card_contract.json').read_text())
         if any(p.get('mode')=='corporate_transfer'for p in config['payments']):config['corporate_contract']=json.loads((ROOT/'data/finance_corporate_contract.json').read_text())
     if parameters['action'] == 'pre-review-prepare':
-        from validate_config import load
-        config['pre_review'] = load(paths['form']).get('pre_review',[])
+        from validate_config import load_stage
+        config['pre_review'] = load_stage(paths['form'], 'pre-review').get('pre_review',[])
         config['pre_review_contract'] = json.loads((ROOT / 'data/finance_pre_review_contract.json').read_text())
     from finance_http import source
-    prepares={'basic-prepare':('basic','reimbursementBasicPrepare'), 'payments-prepare':('payments','reimbursementPaymentsPrepare'), 'notes-prepare':('notes','reimbursementNotesPrepare'),
+    prepares={'basic-prepare':('basic','reimbursementBasicPrepare'), 'payments-prepare':('payments','reimbursementPaymentsPrepare'), 'payments-validate':('payments','reimbursementPaymentsValidate'), 'notes-prepare':('notes','reimbursementNotesPrepare'),
               'pre-review-prepare':('pre-review','reimbursementPreReviewPrepare')}
     adapter, method = prepares.get(parameters['action'],('business','reimbursementBusinessApi'))
     if parameters['action']=='staff-lookup':adapter,method='staff','reimbursementStaffLookup'

@@ -1,0 +1,47 @@
+{
+  "schema": "flow-parser-profile.v1",
+  "format": "order_table",
+  "name": "order_jd",
+  "version": "1",
+  "verification_status": "synthetic_ready",
+  "platform": "京东",
+  "channel": "京东",
+  "kind": "平台订单",
+  "formats": ["csv", "xlsx", "json"],
+  "encodings": ["utf-8-sig", "gb18030"],
+  "detect": {
+    "any_line_contains": ["京东订单明细", "京东商品订单", "\"platform\": \"京东\""]
+  },
+  "header": {
+    "required": ["platform_order_ref", "ordered_at", "payable_amount"]
+  },
+  "columns": {
+    "platform_order_ref": ["订单编号", "子订单号", "订单号"],
+    "parent_order_ref": ["父订单号", "合并单号"],
+    "ordered_at": ["下单时间"],
+    "merchant": ["店铺名称", "商家名称"],
+    "status": ["订单状态"],
+    "items_amount": ["商品总额"],
+    "fee_amount": ["运费"],
+    "discount_amount": ["优惠总额"],
+    "payable_amount": ["实付金额", "应付总额"],
+    "payment_channel": ["支付方式"],
+    "payment_ref": ["支付交易号", "支付单号"],
+    "line_no": ["行号"],
+    "sku_ref": ["商品编号", "SKU"],
+    "item_title": ["商品名称"],
+    "quantity": ["数量"],
+    "gross_amount": ["单品总额", "商品原价"],
+    "item_discount": ["单品优惠"],
+    "item_fee": ["运费分摊"],
+    "net_amount": ["单品实付"],
+    "reimb_scope": ["报销归属"],
+    "spend_category": ["消费分类"],
+    "spend_subcategory": ["消费子类"],
+    "note": ["备注"]
+  },
+  "skip_status": ["已取消", "等待付款"],
+  "default_category": "购物消费",
+  "default_subcategory": "网购综合",
+  "time_basis": "下单时间"
+}

@@ -13,5 +13,14 @@
     "needcount": true
   },
   "taxpayer_proc": "$c7ec1501d96a56ef126b1d23a4e20661",
-  "taxpayer_event": "$c7ec1501d96a56ef126b1d23a4e20661|#24-t.banksname#,#61-serialno#,#0-userinfo.userid#"
+  "taxpayer_event": "$c7ec1501d96a56ef126b1d23a4e20661|#24-t.banksname#,#61-serialno#,#0-userinfo.userid#",
+  "normalizers": {},
+  "history": [
+    {
+      "kind": "migration",
+      "date": "2026-11-29",
+      "baseline": "802aad0",
+      "conclusion": "沿用已固定的SHA及指纹口径，新增规范化声明和换版历史"
+    }
+  ]
 }

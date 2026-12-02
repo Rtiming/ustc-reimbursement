@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
-const source=fs.readFileSync(path.join(__dirname,'../tools/submission.js'),'utf8');
+const source=fs.readFileSync(path.join(__dirname,'../tools/finance_page_contract.js'),'utf8')+'\n'+fs.readFileSync(path.join(__dirname,'../tools/submission.js'),'utf8');
 function fixture(change={}){
   let clicks=0;const ctx={'#61-serialno#':'123','#61-node_id#':change.node||'508','#0-userinfo.userid#':change.user||'SYNTH001','#0-NEED_SP_YZM#':change.captcha};
   const visible=extra=>({getClientRects:()=>[{}],...extra});

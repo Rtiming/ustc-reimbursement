@@ -1,0 +1,41 @@
+{
+  "schema": "flow-parser-profile.v1",
+  "format": "order_table",
+  "name": "order_eleme",
+  "version": "1",
+  "verification_status": "synthetic_ready",
+  "platform": "饿了么",
+  "channel": "饿了么",
+  "kind": "平台订单",
+  "formats": ["csv", "xlsx", "json"],
+  "encodings": ["utf-8-sig", "gb18030"],
+  "detect": {
+    "any_line_contains": ["饿了么订单", "淘宝闪购订单", "\"platform\": \"饿了么\""]
+  },
+  "header": {
+    "required": ["platform_order_ref", "ordered_at", "payable_amount"]
+  },
+  "columns": {
+    "platform_order_ref": ["订单号", "饿了么订单号"],
+    "ordered_at": ["下单时间"],
+    "merchant": ["店铺名称", "商家名称"],
+    "status": ["订单状态"],
+    "items_amount": ["商品总价"],
+    "fee_amount": ["配送及餐盒费", "配送费"],
+    "discount_amount": ["优惠金额"],
+    "payable_amount": ["实付金额"],
+    "payment_channel": ["支付渠道"],
+    "payment_ref": ["支付宝交易号", "支付单号"],
+    "line_no": ["行号"],
+    "item_title": ["商品名称"],
+    "quantity": ["数量"],
+    "gross_amount": ["商品金额"],
+    "net_amount": ["单品实付"],
+    "reimb_scope": ["报销归属"],
+    "note": ["备注"]
+  },
+  "skip_status": ["已取消", "待付款"],
+  "default_category": "餐饮美食",
+  "default_subcategory": "外卖闪购",
+  "time_basis": "下单时间"
+}

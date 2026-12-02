@@ -55,5 +55,16 @@ class ReturnedLifecycle(unittest.TestCase):
         self.assertEqual(n.explicit_confirmation(c,saved)['original_token'],'t')
         for patch in [{'native_response':'judge:其他确认'},{'requests':[]},{'ok':True},{'token':'another'}]:
             with self.assertRaises(ValueError):n.explicit_confirmation(c,{**saved,**patch})
+    def test_applicant_508_recall_requires_cleared_approval_queue_readback(self):
+        when=datetime(2030,1,1,tzinfo=timezone.utc).isoformat()
+        later=datetime(2030,1,1,0,1,tzinfo=timezone.utc).isoformat()
+        c={'case_id':'returned_fixture','serial':'123','expected_userid':'TEST001','tab_id':'7'}
+        bill={'t.status':'-2','t.node_id':'508','t.lc_finish':'F','t.total_amt':'3,700.00'}
+        rows=[{'t.tk_guid':'a'*32,'t.serial_no':'123','t.tk_total_amt':'3700.00'}]
+        prepared={'bill':bill,'rows':rows}
+        env={'phase':'script_completed','tab_id':'7','dispatch_intent_at_utc':later,'result':{'ok':True,'complete':True,'action':'returned-readback','case_id':'returned_fixture','serial':'123','expected_userid':'TEST001','original_serial_preserved':True,'original_invoice_set_preserved':True,'system_write':False,'bill':{**bill,'t.status':'-99'},'rows':rows,'pending_approval_cleared':True}}
+        self.assertTrue(n.verify_readback(c,env,when,prepared)['pending_approval_cleared'])
+        env_missing=json.loads(json.dumps(env));env_missing['result'].pop('pending_approval_cleared')
+        with self.assertRaisesRegex(ValueError,'508待审批'):n.verify_readback(c,env_missing,when,prepared)
 
 if __name__=='__main__':unittest.main()

@@ -59,6 +59,16 @@ async def main(render=False, write_catalog=False, output=None):
             catalog = tool_catalog(tools.tools, version('mcp'))
             if write_catalog:
                 atomic_json(PROJECT/'mcp/tool_catalog.json', catalog)
+            flow = payload(await client.call_tool('reimbursement_capabilities', {'intent': 'flow'}))
+            assert flow['platform']['backend'] == 'not_probed'
+            guide = payload(await client.call_tool(flow['next_action']['tool'], flow['next_action']['arguments']))
+            assert 'flow_overview' in guide['text'] and guide['system_write'] is False
+            parsers = payload(await client.call_tool('reimbursement_flow_overview', {'section': 'parsers'}))
+            assert len(parsers['parsers']) == 17
+            for name, arguments in [('flow_overview', {'section': 'parsers', 'write': True}),
+                                    ('flow_query', {'view': 'SELECT 1'}),
+                                    ('flow_overview', {'section': 'invalid'})]:
+                assert (await client.call_tool('reimbursement_' + name, arguments)).is_error
             empty = payload(await client.call_tool('reimbursement_cases'))
             assert empty['cases']==[]
             entry = payload(await client.call_tool('reimbursement_capabilities', {'intent':'materials'}))
@@ -118,7 +128,7 @@ async def main(render=False, write_catalog=False, output=None):
             assert legacy_cases['cases'][0]['case_id']=='demo_mcp'
     result = {'ok': True, 'checked_at_utc': stamp(), 'transport': 'stdio', 'tool_count': len(names),
               'checks': ['stdio_negotiation_and_tools_list', 'capabilities_and_quickstart_readonly', 'isolated_case_intake', 'revision_conflict', 'resource_read', 'standards_guide_readonly', 'material_gaps',
-                         'idempotent_request', 'activity_input_check', 'worker_survives_mcp_disconnect', 'legacy_initialize']
+                         'idempotent_request', 'activity_input_check', 'worker_survives_mcp_disconnect', 'legacy_initialize', 'flow_discovery_and_input_validation']
                         + (['activity_docx', 'render_pdf_png'] if render else []),
               'browser_actions_executed': False, 'real_case_data_required': False,
               'catalog_updated': write_catalog, 'render_checked': render, 'dsh_actual_client_verified': False}

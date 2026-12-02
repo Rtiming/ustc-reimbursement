@@ -39,10 +39,11 @@ def command(service,request,folder):
     if adapter.exists():
         if adapter.read_text()!=frozen_adapter:raise ValueError('原退回适配器源码变化')
     else:adapter.write_text(frozen_adapter);adapter.chmod(0o600)
+    domains=read(ROOT/'data/finance_business_contracts.json')['domains']
     c={'schema':SCHEMA,'case_id':cid,'serial':f['serial'],'expected_amount':f['amount'],'expected_userid':who,'tab_id':p['tab_id'],
        'action':action,'execute':request['execute'],'bundle':str(bundle),'form':ref(paths['form']),'case':ref(paths['case']),'invoices':ref(paths['invoices']),
        'authority':binding,'expected_guids':sorted(x['guid']for x in invoices['selected_invoices']),
-       'used_contracts':read(ROOT/'data/finance_business_contracts.json')['domains']['used_invoices'],
+       'used_contracts':domains['used_invoices'],'submission_contracts':domains['submission'],'approval_contracts':domains['approval'],
        'returned_contract':read(ROOT/'data/finance_returned_contract.json'),'adapter':ref(adapter),
        'token':hashlib.sha256((cid+':'+request['request_id']).encode()).hexdigest()}
     if action=='returned-open':
@@ -69,7 +70,9 @@ def verify_prepare(c,envelope):
 
 def original(c,path,recover):
     r=read(path);expected=script(c,'reimbursementReturnedOpen',{'prepared':checked(c['prepare_ref'])['result'],'pending_registered':True})
-    if r.get('tab_id')!=c['tab_id'] or ref(r['script'])['sha256']!=r.get('source_sha256') or Path(r['script']).read_text()!=expected:raise ValueError('原修改源码或标签变化')
+    from finance_frozen_recovery import original_script
+    if r.get('tab_id')!=c['tab_id']:raise ValueError('原修改源码或标签变化')
+    original_script(r,expected,error='原修改源码或标签变化')
     if r.get('phase')=='script_completed':return r['result'],r['executed_at_utc']
     if not recover:raise ValueError('原修改结果未知，只恢复原marker')
     from finance_backend import assert_original_transport
@@ -92,6 +95,7 @@ def verify_readback(c,envelope,when,prepared):
         if r.get(k)!=v:raise ValueError('退回原单独立回读不符：'+k)
     stable_rows=lambda rows:sorted(({k:v for k,v in row.items()if k!='t.status_name'}for row in rows),key=lambda x:x['t.tk_guid'])
     if r['bill']['t.status']!='-99' or r['bill']['t.lc_finish']!='F' or r['bill']['t.total_amt']!=prepared['bill']['t.total_amt'] or stable_rows(r['rows'])!=stable_rows(prepared['rows']):raise ValueError('原号、金额、归属或草稿状态未确认')
+    if prepared['bill'].get('t.status')=='-2' and r.get('pending_approval_cleared')is not True:raise ValueError('原508待审批任务尚未独立核实清空')
     return r
 
 def run(path,output,recover=False):
@@ -100,7 +104,7 @@ def run(path,output,recover=False):
     from assistant_api import atomic_json
     c=read(path);output=Path(output);_,paths=bundle(c['bundle'])
     for name in ['authority','form','case','invoices']:checked(c[name])
-    if c['returned_contract']!=read(ROOT/'data/finance_returned_contract.json'):raise ValueError('退回修改合同变化')
+    if not recover and c['returned_contract']!=read(ROOT/'data/finance_returned_contract.json'):raise ValueError('退回修改合同变化')
     if c['action']=='returned-prepare':verify_prepare(c,browser(c,'reimbursementReturnedPrepare',output));return 0
     prepared=verify_prepare(c,checked(c['prepare_ref']));runtime=path.parent/'returned-save.json';lock=paths['state'].parent/'pending_write.json'
     if recover:

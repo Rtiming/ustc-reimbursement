@@ -53,3 +53,29 @@ class NativeApplicantTests(ApplicantVerificationTests):
             with self.assertRaises(ValueError):native.verify_legacy_sms_unapplied(pending,observed,'not_applied')
         atomic_json(saved,prior);observed['result']['completed']=True
         with self.assertRaises(ValueError):native.verify_legacy_sms_unapplied(pending,observed,'not_applied')
+
+    def test_applicant_reject_authority_lifecycle_and_ack(self):
+        reject_auth={'schema':'ustc-applicant-reject-authority-v1','user_text':'你帮我退回','expected_userid':'TEST001','approval_opinion':'拒绝','applicant_reject_authorized':True,'reject_reason':'退回修改附件与证明人','preserve_sms_verification':True,'create_new_claims':False,'entries':[{'case_id':'verify_fixture','serial':'123','current_amount':'10.00'}]}
+        auth_path=self.root/'reject_auth.json';atomic_json(auth_path,reject_auth)
+        rplan={**self.plan,'approval_opinion':'拒绝','applicant_agreement_authorized':False,'applicant_reject_authorized':True,'reject_reason':'退回修改附件与证明人','source':str(auth_path)+'#sha256='+ref(auth_path)['sha256']}
+        rdir=self.root/'reject_job';rdir.mkdir()
+        req={'case_id':'verify_fixture','request_id':'reject-original','operation':'submission','execute':True,'parameters':{'action':'applicant-reject','tab_id':'99','plan':rplan}}
+        self.s.command(req,rdir);p=rdir/'native-applicant-input.json';out=rdir/'output.json'
+        def rt(c,method,output,extra=None,write=False):
+            output=Path(output);target=output.with_suffix('.js');target.write_text(native.script(c,method,extra));after=c.get('readback')is True
+            if method=='reimbursementApplicantReject':
+                r={'ok':True,'case_id':c['case_id'],'serial':c['serial'],'expected_userid':c['expected_userid'],'approval_dispatched':True,'save_dispatched':True};stamp='2026-10-31T12:00:02+00:00'
+            else:
+                r={'ok':True,'complete':True,'action':'applicant-http-inspect','case_id':c['case_id'],'serial':c['serial'],'expected_userid':c['expected_userid'],'business_transport':'native_http','system_write':False,'save_dispatched':False,'completed':False,'rejected':after,'verification_required':False,'original':{'bill':{'t.serial_no':'123','t.REQ_INFO':'TEST001-Test','t.total_amt':'10.00','t.abst':'Purpose','t.basetable_key':'123','t.uni_key':'456','t.wf_name':'YBX_LC','t.status':'-3'if after else'-2','t.node_id':'578'if after else'508'},'history':[]}};stamp='2026-10-31T12:00:03+00:00'if after else'2026-10-31T12:00:01+00:00'
+            e={'phase':'script_completed','tab_id':'99','result':r,'script':str(target),'source_sha256':ref(target)['sha256'],'dispatch_intent_at_utc':stamp,'executed_at_utc':stamp};atomic_json(output,e);return e
+        with patch.object(native,'browser',side_effect=rt):self.assertEqual(native.run(p,out),0)
+        _,paths=self.s.resolve('verify_fixture');pending=read_json(paths['state'].parent/'pending_write.json')
+        self.assertEqual(pending['operation'],'submission:http-applicant-reject')
+        c=read_json(p);c.update(action='applicant-readback',readback=True,readback_source={'input':ref(p),'prepare':ref(rdir/'native-applicant-prepare.json'),'save':ref(out)})
+        observed=rt(c,'reimbursementApplicantInspect',rdir/'readback.json')
+        verified=native.verify_ack(pending,observed,'saved')
+        self.assertTrue(verified['applicant_rejected']);self.assertFalse(verified['applicant_completed']);self.assertEqual(verified['node_id'],'578')
+        bad_obs=copy.deepcopy(observed);bad_obs['result']['original']['bill']['t.status']='-2'
+        with self.assertRaises(ValueError):native.verify_ack(pending,bad_obs,'saved')
+        bad_req=copy.deepcopy(req);bad_req['parameters']['plan']['reject_reason']='含非法;分号'
+        with self.assertRaises(ValueError):self.s.command(bad_req,self.root/'bad_rej')

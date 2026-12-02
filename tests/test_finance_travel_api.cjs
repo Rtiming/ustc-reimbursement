@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),{webcrypto,createHash}=require('node:crypto');
 const root=require('node:path').resolve(__dirname,'..');
-const source=['finance_http.js','finance_native_protocol.js','finance_native_form.js','finance_travel_api.js'].map(f=>fs.readFileSync(root+'/tools/'+f,'utf8')).join('\n');
+const source=['finance_page_contract.js','finance_http.js','finance_native_protocol.js','finance_native_form.js','finance_travel_api.js'].map(f=>fs.readFileSync(root+'/tools/'+f,'utf8')).join('\n');
 const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
 const digest=v=>createHash('sha256').update(JSON.stringify(canonical(v))).digest('hex');
 async function fixture(mode='ok',save=true){

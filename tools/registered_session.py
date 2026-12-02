@@ -86,7 +86,10 @@ class RegisteredSession(RegisteredPageOwner):
                 self.refresh_owned_state()
                 self.configure_backend()
                 os.environ['REIMBURSEMENT_EDGE_WINDOW_ID'] = self.state['window_id']
-                os.environ['REIMBURSEMENT_REGISTERED_SESSION'] = str(self.state_path)
+                if self.state.get('created_by_registered_workflow') is True:
+                    os.environ['REIMBURSEMENT_REGISTERED_SESSION'] = str(self.state_path)
+                else:
+                    os.environ.pop('REIMBURSEMENT_REGISTERED_SESSION', None)
                 self.recover_frozen(allow_access=operation == 'access')
             metric['preflight_seconds'] = round(time.monotonic() - started, 6)
 
@@ -236,6 +239,10 @@ class RegisteredSession(RegisteredPageOwner):
         if preserve_original and state.get('namespace') != bridge['tab_id_namespace']:
             raise APIError('registered_original_namespace', '原工作页连接身份变化，保留原任务核对')
         snapshot = inventory()
+        if (snapshot.get('session_tabs') is not None and _allow_reentry and not preserve_original
+                and not _access_request_id and not state.get('backend_reentry_receipt')
+                and not any(self.service.overview(case).get('unverified_write') for case in self.ids)):
+            return self.ensure_tidied(state)
         existing = [
             t
             for t in snapshot['tabs']
@@ -341,13 +348,43 @@ class RegisteredSession(RegisteredPageOwner):
         self.initial_states = {}
         return state
 
+    def ensure_tidied(self, previous):
+        from finance_session_tidy import target_account, tidy
+
+        case = previous.get('last_case_id')
+        if case not in self.ids:
+            case = self.ids[0]
+        account = target_account(self.service, case, self.cfg['expected_userid'])
+        output = self.folder / ('session-tidy-' + str(time.time_ns()) + '.json')
+        with self.service.mutex(case, wait=3, browser=True):
+            report = tidy(self.service, account, output, case_id=case, if_needed=True,
+                          keep_tab=previous.get('tab_id'))
+        if not report['ok']:
+            raise APIError('registered_login', report.get('next') or '财务会话未就绪，见'+str(output))
+        tab = report['selected_tab_id']
+        row = next(row for row in report['after'] if row['tab_id'] == tab)
+        owned = (tab == report['new_tab_id'] or tab == previous.get('tab_id')
+                 and previous.get('created_by_registered_workflow') is True
+                 and previous.get('namespace') == report['tab_id_namespace'])
+        current = next((item for item in self.ids if row.get('serial')
+                        and read_json(self.service.resolve(item)[1]['form']).get('serial') == row['serial']), case)
+        self.state = {'case_id': self.case, 'last_case_id': current, 'phase': 'ready',
+                      'tab_id': tab, 'window_id': row['window_id'], 'namespace': report['tab_id_namespace'],
+                      'session_tidy_receipt': str(output), 'created_by_registered_workflow': owned,
+                      'owned_tab_ids': [tab] if owned else []}
+        atomic_json(self.state_path, self.state)
+        os.environ['REIMBURSEMENT_EDGE_WINDOW_ID'] = row['window_id']
+        os.environ['REIMBURSEMENT_EDGE_TAB_NAMESPACE'] = report['tab_id_namespace']
+        self.initial_states = {}
+        return self.state
+
     def resume_backend_login(self, original_job_id=None):
         """只恢复凭据消费前的明确失败；仍用原新界面，最多一个新认证意图。"""
         import hashlib
         from edge_runtime import browser_lock
         from finance_access import snapshot
         from finance_backend import assert_original_transport
-        from windows_finance_auth import configuration
+        from finance_auth import configuration
         proof_path=Path(self.state.get('backend_reentry_receipt',''))
         if not proof_path.is_file():raise APIError('registered_login_source','没有原新界面恢复回执')
         proof=read_json(proof_path);case=self.state.get('last_case_id')

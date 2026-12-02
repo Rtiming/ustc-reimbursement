@@ -22,7 +22,7 @@ async function reimbursementExpensesBuild(c) {
   const canonical = v => Array.isArray(v) ? v.map(canonical) : v && typeof v==='object' ?
     Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])) : v;
   const projected = Object.fromEntries(['wins','funcs','funcMap','actMap'].map(k=>[k,definition[k]]));
-  const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(canonical(projected)))))].map(v=>v.toString(16).padStart(2,'0')).join('');
+  const hash = await ReimbursementPageContract.sha256(JSON.stringify(canonical(projected)));
   if (hash!==c.expenses_contract.definition_sha256) throw Error('EXPENSES_API_DEFINITION_CHANGED');
   const win = definition.wins.find(w=>String(w.winno)==='216');
   const save = win?.func_btns.find(b=>b.btnguid===c.expenses_contract.save_button);

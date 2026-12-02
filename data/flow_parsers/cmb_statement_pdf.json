@@ -1,0 +1,95 @@
+{
+  "verification_status": "real_verified",
+  "verified_evidence": "2026-12-01只读复核2份已登记原件，SHA-256与登记一致，重新解析共56行（含重叠来源），各份笔数均与原登记一致。",
+  "schema": "flow-parser-profile.v1",
+  "format": "pdf_table",
+  "name": "cmb_statement_pdf",
+  "version": "1",
+  "channel": "银行直付",
+  "kind": "账单导出",
+  "institution": "CMB",
+  "institution_name": "招商银行",
+  "account_kind": "借记卡",
+  "account_regex": "账号：\\s*(\\d{8,})",
+  "detect": {
+    "any_line_contains": [
+      "Transaction Statement of China Merchants Bank",
+      "招商银行交易流水"
+    ]
+  },
+  "header_min_hits": 4,
+  "columns": {
+    "occurred_at": [
+      "记账日期"
+    ],
+    "currency": [
+      "货币"
+    ],
+    "amount": [
+      "交易金额"
+    ],
+    "balance_after": [
+      "联机余额"
+    ],
+    "description": [
+      "交易摘要"
+    ],
+    "counterparty": [
+      "对手信息"
+    ]
+  },
+  "column_starts": {
+    "occurred_at": 30,
+    "currency": 95,
+    "amount": 150,
+    "balance_after": 230,
+    "description": 300,
+    "counterparty": 410
+  },
+  "continuation": "nearest",
+  "header_band": 34,
+  "split_counterparty_account": true,
+  "stop_markers": [
+    "温馨提示",
+    "————"
+  ],
+  "kind_rules": [
+    {
+      "field": "description",
+      "contains": "退款",
+      "kind": "退款"
+    },
+    {
+      "field": "description",
+      "contains": "还款",
+      "kind": "还款"
+    },
+    {
+      "field": "description",
+      "contains": "利息",
+      "kind": "利息"
+    },
+    {
+      "field": "description",
+      "contains": "汇款",
+      "kind": "转账"
+    },
+    {
+      "field": "description",
+      "contains": "转账",
+      "kind": "转账"
+    },
+    {
+      "field": "description",
+      "contains": "转入",
+      "kind": "转账"
+    },
+    {
+      "field": "description",
+      "contains": "收款",
+      "kind": "转账"
+    }
+  ],
+  "time_basis": "记账日",
+  "note": "招商银行App“流水打印”发到邮箱的PDF（中英双语表头，对手信息上下折行包着日期行）。金额带正负号，负数为支出。"
+}

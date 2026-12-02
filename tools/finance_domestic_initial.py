@@ -5,6 +5,17 @@ from datetime import datetime
 from finance_native_create import read,ref,checked,checked_text,browser,verify_used
 ROOT=Path(__file__).resolve().parents[1]
 KIND='native_domestic_initial_with_automatic_allowance'
+# 2ad921e至A0之间，创建任务未单列国内差旅读取合同。
+LEGACY_TRAVEL_CONTRACT_SHA256='5b704c28b70b5e8f97478dc873919755ea88297fad6e65ed26f28621b4fc8873'
+
+
+def verify_travel_contract(c, contract):
+    from finance_expense_amount import digest
+    if 'travel_contracts' in c:
+        if contract!=c['travel_contracts']:raise ValueError('国内差旅补助读取合同变化')
+    elif digest(contract)!=LEGACY_TRAVEL_CONTRACT_SHA256:
+        raise ValueError('旧国内差旅补助读取合同变化')
+
 
 def serial_from_original(c,created):
     if c.get('bill_type')!='2'or created.get('create_dispatched')is not True or created.get('case_id')!=c['case_id']or created.get('expected_userid')!=c['expected_userid']or created.get('token')!=c['token']:raise ValueError('仅核对原国内差旅创建，不接收指定新单号')
@@ -31,7 +42,7 @@ def verify(c,created,created_at,proof):
     if money(amount)<money(c['expected_amount']):raise ValueError('新单金额小于已核原票合计')
     actual={**c,'expected_amount':amount};used=checked(proof['used']);verified=verify_used(actual,created,used,created_at,reconciled_serial=serial)
     contract=proof['travel_contracts']
-    if contract!=read(ROOT/'data/finance_business_contracts.json')['domains']['travel']:raise ValueError('国内差旅补助读取合同变化')
+    verify_travel_contract(c,contract)
     travel=reader(actual,checked(proof['travel']),{'action':'bill-read','domain':'travel','serial':serial,'contracts':contract},created_at)
     sections=travel['sections']
     if len(sections)!=1 or sections[0].get('funcno')!='1714'or sections[0].get('complete')is not True:raise ValueError('原生自动补助清单不完整')
@@ -47,7 +58,10 @@ def reconcile(c,created,created_at,folder):
     value=read(listing)if listing.exists()else browser(c,'reimbursementBusinessApi',listing,{'action':'bills-list'})
     hits=[r for r in value.get('result',{}).get('rows',[])if r.get('t.serial_no')==serial]
     if len(hits)!=1:raise ValueError('原创建单号未在本人完整清单唯一定位，不重建')
-    amount=format(money(hits[0]['t.total_amt'].replace(',','')),'.2f');actual={**c,'expected_amount':amount};used=folder/'native-domestic-initial-used.json';travel=folder/'native-domestic-initial-travel.json';contract=read(ROOT/'data/finance_business_contracts.json')['domains']['travel']
+    amount=format(money(hits[0]['t.total_amt'].replace(',','')),'.2f');actual={**c,'expected_amount':amount};used=folder/'native-domestic-initial-used.json';travel=folder/'native-domestic-initial-travel.json'
+    contract=c.get('travel_contracts')
+    if contract is None:contract=read(ROOT/'data/finance_business_contracts.json')['domains']['travel']
+    verify_travel_contract(c,contract)
     if not used.exists():browser(actual,'reimbursementBusinessApi',used,{'action':'bill-read','domain':'used_invoices','serial':serial,'contracts':c['used_contracts']})
     if not travel.exists():browser(actual,'reimbursementBusinessApi',travel,{'action':'bill-read','domain':'travel','serial':serial,'contracts':contract})
     proof={'kind':KIND,'serial':serial,'bills':ref(listing),'used':ref(used),'travel':ref(travel),'travel_contracts':contract,'creation_replayed':False}

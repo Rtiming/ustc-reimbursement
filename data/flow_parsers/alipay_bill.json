@@ -1,0 +1,138 @@
+{
+  "verification_status": "real_verified",
+  "verified_evidence": "2026-12-01只读复核5份已登记原件，SHA-256与登记一致，重新解析共2744行（含重叠来源），各份笔数均与原登记一致。",
+  "schema": "flow-parser-profile.v1",
+  "name": "alipay_bill",
+  "version": "1",
+  "channel": "支付宝",
+  "kind": "账单导出",
+  "formats": [
+    "csv",
+    "xlsx"
+  ],
+  "encodings": [
+    "gb18030",
+    "utf-8-sig"
+  ],
+  "detect": {
+    "any_line_contains": [
+      "支付宝交易记录明细",
+      "支付宝（中国）",
+      "支付宝支付科技",
+      "收/付款方式"
+    ]
+  },
+  "header": {
+    "required": [
+      "occurred_at",
+      "amount",
+      "txn_ref"
+    ]
+  },
+  "columns": {
+    "occurred_at": [
+      "交易时间",
+      "付款时间",
+      "交易创建时间"
+    ],
+    "kind_text": [
+      "交易分类",
+      "类型"
+    ],
+    "counterparty": [
+      "交易对方"
+    ],
+    "counterparty_account": [
+      "对方账号"
+    ],
+    "description": [
+      "商品说明",
+      "商品名称"
+    ],
+    "direction": [
+      "收/支"
+    ],
+    "amount": [
+      "金额",
+      "金额（元）",
+      "金额(元)"
+    ],
+    "funding_text": [
+      "收/付款方式"
+    ],
+    "status": [
+      "交易状态"
+    ],
+    "txn_ref": [
+      "交易订单号",
+      "交易号"
+    ],
+    "merchant_order_ref": [
+      "商家订单号",
+      "商户订单号"
+    ],
+    "note": [
+      "备注"
+    ]
+  },
+  "direction_map": {
+    "支出": "支出",
+    "收入": "收入",
+    "不计收支": "不计收支",
+    "": "不计收支",
+    "*": "不计收支"
+  },
+  "skip_status": [
+    "交易关闭",
+    "等待付款",
+    "失败",
+    "已关闭"
+  ],
+  "kind_rules": [
+    {
+      "field": "kind_text",
+      "contains": "退款",
+      "kind": "退款"
+    },
+    {
+      "field": "description",
+      "contains": "退款",
+      "kind": "退款"
+    },
+    {
+      "field": "kind_text",
+      "contains": "信用借还",
+      "kind": "还款"
+    },
+    {
+      "field": "description",
+      "contains": "还款",
+      "kind": "还款"
+    },
+    {
+      "field": "description",
+      "contains": "提现",
+      "kind": "提现"
+    },
+    {
+      "field": "description",
+      "contains": "充值",
+      "kind": "充值"
+    },
+    {
+      "field": "kind_text",
+      "contains": "投资理财",
+      "kind": "转账"
+    },
+    {
+      "field": "kind_text",
+      "contains": "转账",
+      "kind": "转账"
+    }
+  ],
+  "period_regex": "起始时间：\\[([0-9-]+).*?终止时间：\\[([0-9-]+)",
+  "count_regex": "共(\\d+)笔记录",
+  "time_basis": "交易时间",
+  "timezone": "+08:00",
+  "note": "支付宝“账单→开具交易流水证明→用于个人对账”的CSV（GBK）；旧版“交易号、付款时间、金额（元）”表头也兼容。"
+}

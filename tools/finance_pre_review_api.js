@@ -16,7 +16,9 @@ async function reimbursementPreReviewBuild(c) {
           !Object.hasOwn(row,k) || row[k]!==null && typeof row[k]!=='string')) throw Error('PRE_REVIEW_API_BOUND_IDENTITY');
     original[slot.index]=Object.fromEntries(Object.entries(row).map(([k,v])=>[k,v??'']));
     const p=c.pre_review[slot.index];
-    if (p && (row.LC_APPROVER!==p.id || row.LC_APPROVER_NAME!==p.name)) {
+    // 学校F1297回读不回填LC_APPROVER，保存后的人员只持久在PARAM_KEY/PARAM_KEY3，按持久槽判定已选。
+    const persisted = p && row.PARAM_KEY===p.id && row.PARAM_KEY3===p.id+'/'+p.name;
+    if (p && !persisted && (row.LC_APPROVER!==p.id || row.LC_APPROVER_NAME!==p.name)) {
       if (slot.source_table!=='QT' || slot.multi_choice!=='N' || Number(slot.count)<=0) throw Error('PRE_REVIEW_API_INPUT_NOT_VISIBLE');
       changes[slot.index]={PARAM_KEY3:p.id+'/'+p.name,LC_APPROVER:p.id,LC_APPROVER_NAME:p.name};
     }

@@ -5,5 +5,14 @@
   "save_winno": "1159",
   "save_button": "9EBDF997C5B84DBFA9D759C37D6391A5",
   "definition_sha256": "eef5b6cf82e4d6ad7dfa19f5f2cf76dbe8d3299dbfbae857d981227518d482cb",
-  "bindSql": "$600c266a24f49aadf3e31a2f8bfca416|#61-tks_guid#,#0-userinfo.userid#,#61-picture_seq#,#395-T.INV_TYPE#"
+  "bindSql": "$600c266a24f49aadf3e31a2f8bfca416|#61-tks_guid#,#0-userinfo.userid#,#61-picture_seq#,#395-T.INV_TYPE#",
+  "normalizers": {},
+  "history": [
+    {
+      "kind": "migration",
+      "date": "2026-11-29",
+      "baseline": "802aad0",
+      "conclusion": "沿用已固定的SHA及指纹口径，新增规范化声明和换版历史"
+    }
+  ]
 }

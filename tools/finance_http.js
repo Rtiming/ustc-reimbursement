@@ -62,7 +62,7 @@ const ReimbursementHttpReadScope = (() => {
     try {return await operation();}
     finally {active = null;}
   }
-  return Object.freeze({run, read});
+  return Object.freeze({run, read, readOnly});
 })();
 
 function createReimbursementHttp(userid, options) {
@@ -101,26 +101,50 @@ function createReimbursementHttp(userid, options) {
       !([5000, 15000, 30000].includes(options.timeout) || options.timeout===120000 &&
         options.allowed.length===1 && options.allowed[0]==='invoiceOcr') ||
       !options.allowed.every(name => Object.hasOwn(routes, name))) throw Error('HTTP_ADAPTER_CONFIGURATION');
+  const recoveries=options.readRecoveryAttempts??0,recoveryDelay=options.readRecoveryDelay??0;
+  if(![0,1,2].includes(recoveries)||![0,200,1000,2000].includes(recoveryDelay))throw Error('HTTP_ADAPTER_READ_RECOVERY_CONFIGURATION');
   guard();
-  async function post(url, data, type = 'json') {
+  async function post(url, data, type = 'json', captureDefinitionWire = false) {
     if (!options.allowed.some(name => routes[name].test(url)) || !['json', 'text'].includes(type))
       throw Error(options.prefix + '_ENDPOINT_NOT_ALLOWED');
+    if (captureDefinitionWire && (type !== 'json' || !/^loadDefinition\.action\?type=[WQ]$/.test(url)))
+      throw Error(options.prefix + '_RAW_DEFINITION_SCOPE');
     guard();
     const trace = {endpoint: url.split('?')[0], status: 'dispatched',
       ...(options.phase ? {phase: options.phase()} : {})};
     const at = performance.now(); requests.push(trace);
     const value = await ReimbursementHttpReadScope.read(userid, url, data, type, trace, async () => {
-      const result = await new Promise((resolve, reject) => {
+      let result;
+      const input=JSON.stringify(data??{});
+      for(let attempt=0;;attempt++){
+      guard();
+      try{result = await new Promise((resolve, reject) => {
       // The school wraps success/error callbacks. Deferred callbacks preserve
-      // errors without invoking its prompt UI. No transport-level retries.
-      $.ajax({type: 'POST', url, data, dataType: type, async: true, timeout: options.timeout})
-        .done(resolve).fail((xhr, status) => {
+      // errors without invoking its prompt UI. Writes are never replayed.
+      $.ajax({type: 'POST', url, data:JSON.parse(input), dataType: type, async: true, timeout: options.timeout})
+        .done((value, _status, xhr) => {
+          if (captureDefinitionWire) {
+            // 学校定义的线文是旧式对象字面量，仍由原生JSON转换器处理。
+            const wire=xhr?.responseText;
+            resolve({value,wire:typeof wire==='string'?wire:JSON.stringify(value)});
+          } else resolve(value);
+        }).fail((xhr, status) => {
           trace.status = 'unknown';
           trace.http_status = Number.isInteger(xhr?.status) ? xhr.status : null;
-          reject(Error(options.prefix + '_REQUEST_UNKNOWN:' + trace.endpoint + ':' + status + ':http=' + trace.http_status));
+          trace.ready_state = Number.isInteger(xhr?.readyState) ? xhr.readyState : null;
+          trace.status_text = typeof xhr?.statusText==='string'&&/^[A-Za-z _-]{0,40}$/.test(xhr.statusText)?xhr.statusText:null;
+          const error=Error(options.prefix + '_REQUEST_UNKNOWN:' + trace.endpoint + ':' + status + ':http=' + trace.http_status + ':ready=' + trace.ready_state + ':text=' + trace.status_text + (typeof data?.sqlid==='string'&&/^[a-f0-9]{32}$/.test(data.sqlid)?':sql='+data.sqlid:''));
+          error.fixedReadRecoverable=status==='error'&&trace.http_status===0&&trace.ready_state===0&&ReimbursementHttpReadScope.readOnly(url,data);
+          reject(error);
         });
-      });
+      });break;}catch(error){
+        if(!error.fixedReadRecoverable||attempt>=recoveries)throw error;
+        (trace.read_recovery_attempts??=[]).push({attempt:attempt+1,status:'unknown',http_status:trace.http_status,ready_state:trace.ready_state,status_text:trace.status_text});
+        guard();if(recoveryDelay)await new Promise(resolve=>setTimeout(resolve,recoveryDelay));
+      }
+      }
       trace.elapsed_ms = Math.round(performance.now() - at);
+      if(trace.read_recovery_attempts){trace.read_recovered=true;delete trace.http_status;delete trace.ready_state;delete trace.status_text;}
       trace.status = 'received';guard();
       if (typeof result === 'string' && (result.startsWith('$$$SYS_ERROR$$$') || result.includes('login.jsp')))
         throw Error(options.prefix + '_NATIVE_RESPONSE_INVALID:' + trace.endpoint);
@@ -135,6 +159,30 @@ function createReimbursementHttp(userid, options) {
     return {data, set: (name, value) => {data[key(name)] = value;}, get: name => data[key(name)]};
   }
   return {guard, post, contextCopy};
+}
+
+// 只观察报销上下文和现有勾选；HTTP库存不依赖页面打开或修改控件。
+function reimbursementReleasePage() {
+  try {
+    const $=window.jQuery;
+    const visible=e=>e.getClientRects().length>0;
+    const read=name=>String($.UC.bindData('#'+name+'#')??'').trim();
+    const clear=!read('61-serialno')&&!read('0-g0Serialno')&&![...document.querySelectorAll('.ui-dialog')].some(visible);
+    const grid=document.getElementById('gridWF_YBX_53');
+    let selected=read('53-multirows').split(';').map(x=>x.trim()).filter(Boolean);
+    if(grid&&visible(grid)){
+      if(!grid.grid||grid.grid.hDiv.loading)return {clear,selected_guids:null};
+      const q=$(grid), ids=q.jqGrid('getGridParam','selarrrow');
+      if(!Array.isArray(ids))return {clear,selected_guids:null};
+      selected=selected.concat(ids.map(id=>{
+        const row=q.jqGrid('getRowData',id);
+        return row?.['t.tk_guid']??row?.tk_guid;
+      }));
+    }
+    return {clear,selected_guids:selected.every(guid=>/^[a-fA-F0-9]{32}$/.test(guid))?[...new Set(selected)]:null};
+  } catch {
+    return {clear:null,selected_guids:null};
+  }
 }
 
 const ReimbursementHttpValues = Object.freeze({

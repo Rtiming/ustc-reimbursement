@@ -5,6 +5,7 @@ import csv
 import hashlib
 import json
 import posixpath
+import sqlite3
 import zipfile
 from pathlib import Path
 import safe_xml as ET
@@ -92,9 +93,17 @@ def search(paths, query, exact=False, person_lookup=False, limit=30):
     hits = []
     warnings = []
     total = 0
+    indexes = []
     for file in files:
         sha = hashlib.sha256(file.read_bytes()).hexdigest()
         try:
+            from person_roster_index import lookup
+            indexed = lookup(file, sha, query, person_lookup=person_lookup, exact=exact, limit=max(1, limit-len(hits)))
+            if indexed is not None:
+                total += indexed['total']
+                hits.extend(indexed['matches'][:max(0, limit-len(hits))])
+                indexes.append({k:indexed[k] for k in ['index_manifest','index_sha256','identity_auto_merge']})
+                continue
             for sheet_name, rows in sheets(file):
                 headers = {}
                 for row in rows:
@@ -109,27 +118,47 @@ def search(paths, query, exact=False, person_lookup=False, limit=30):
                             hit = {'path': str(file), 'sha256': sha, 'sheet': sheet_name, 'cell': cell, 'value': value, 'cached_formula_value': record['formula']}
                             if person_lookup:
                                 col = column_number(cell)
-                                if headers.get(col) != '姓名' or headers.get(col + 1) not in ('学号', '学工号'):
+                                if headers.get(col) != '姓名':
                                     continue
-                                id_cell = column_name(col + 1) + ''.join(c for c in cell if c.isdigit())
+                                # 并排组可能以姓名或学号开头，按完整表头组的方向关联。
+                                adjacent=[n for n in (col-1,col+1) if headers.get(n) in ('学号','学工号')]
+                                if len(adjacent)==2:
+                                    names=[n for n,v in headers.items() if v=='姓名']
+                                    ids=[n for n,v in headers.items() if v in ('学号','学工号')]
+                                    if len(names)==len(ids):
+                                        direction=1 if headers[min(headers)]=='姓名' else -1
+                                        adjacent=[col+direction]
+                                if len(adjacent)!=1:
+                                    continue
+                                id_cell = column_name(adjacent[0]) + ''.join(c for c in cell if c.isdigit())
                                 hit.update(student_id=row.get(id_cell, {}).get('value', ''), student_id_cell=id_cell)
                             total += 1
                             if len(hits) < limit:
                                 hits.append(hit)
-        except (OSError, ValueError, KeyError, IndexError, ET.ParseError, zipfile.BadZipFile) as exc:
+        except (OSError, ValueError, KeyError, IndexError, sqlite3.Error, ET.ParseError, zipfile.BadZipFile) as exc:
             warnings.append({'path': str(file), 'error': str(exc)})
     pairs = sorted({(x['value'].strip(), x['student_id']) for x in hits if x.get('student_id')}) if person_lookup else []
-    return {'ok': not warnings, 'query': query, 'files_scanned': len(files), 'total': total, 'returned': len(hits), 'truncated': total > len(hits), 'matches': hits, 'unique_name_student_id_pairs': pairs, 'warnings': warnings, 'read_only': True}
+    return {'ok': not warnings, 'query': query, 'files_scanned': len(files), 'total': total, 'returned': len(hits), 'truncated': total > len(hits), 'matches': hits, 'unique_name_student_id_pairs': pairs, 'warnings': warnings, 'read_only': True, **({'indexes':indexes} if indexes else {})}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('paths', nargs='+', type=Path)
-    parser.add_argument('--query', required=True)
+    parser.add_argument('--query')
+    parser.add_argument('--build-person-index', action='store_true', help='显式构建已有CSV的姓名/学号索引，不采集新数据')
+    parser.add_argument('--index-output', type=Path)
     parser.add_argument('--exact', action='store_true')
     parser.add_argument('--person', action='store_true', help='只查姓名并关联明确标注的相邻学号列；同名多学号须进一步核对')
     parser.add_argument('--limit', type=int, default=30)
     args = parser.parse_args()
+    if args.build_person_index:
+        if len(args.paths)!=1 or not args.index_output or args.query:
+            parser.error('建索引须一个CSV来源和--index-output，不同时查询')
+        from person_roster_index import build
+        print(json.dumps(build(args.paths[0],args.index_output),ensure_ascii=False,indent=2))
+        return
+    if not args.query or args.index_output:
+        parser.error('查询须--query；--index-output只用于显式建索引')
     print(json.dumps(search(args.paths, args.query, args.exact, args.person, args.limit), ensure_ascii=False, indent=2))
 
 

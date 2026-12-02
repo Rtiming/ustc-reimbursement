@@ -2,6 +2,7 @@
   "schema": "ustc-native-applicant-contract-v1",
   "verification_guard_sha256": "a6de33c9ce7f9fbbc08b83c1e3f7bf7567f9616ead0aed34bc0b94f448252488",
   "agreement_guard_sha256": "fc18efeac14b1743adc83f98c2627996c22eec62b1d80816adef1aad80a060e0",
+  "reject_guard_sha256": "cfa5a5961cb36a40f5b57b1fdbb9a8b57749fb6863acc44e70b096c0922a67f4",
   "verification_status_endpoint": "activation_ifsend.action",
   "verified_status": "yyz",
   "verification_window": "1160",
@@ -82,5 +83,83 @@
   "pdf_compensation_sha256": "31886b1c32a812d259643de7fb24d419c7210dde06e3c1e2a3df68b9f0f19ec5",
   "button_engine_sha256": "0ae94460df6ec38fe02af75bd6724123def589f49902e3a7a15b1ad499234cb6",
   "after_lc_agree_sha256": "7df2cc229b8aff8332ef671602bac8dd31b1e2b0e42099c78a5af2cfeeac33c0",
-  "after_lc_agree_bxpdf_sha256": "01a864f8893ded15495a8f3c07d51579cdc01978a32b823fd84418abd7d7602a"
+  "after_lc_agree_bxpdf_sha256": "01a864f8893ded15495a8f3c07d51579cdc01978a32b823fd84418abd7d7602a",
+  "reject_button": {
+    "btnguid": "021A49D609EF44ABA8264E1771C03D63",
+    "caption": "拒绝",
+    "captionTag": "",
+    "icon": "",
+    "width": 80,
+    "height": 20,
+    "pre_compute": false,
+    "pre_check": false,
+    "call_proc": true,
+    "check_func": "`$fed5af383619a50934a33d2b1800c7ff:#61-wf_name#;#61-uni_key#;#61-spinfo_serialno#;#61-node_id#;#0-userinfo.userid#",
+    "procs": [
+      "`$4326737a61a7fb7555bd17ed34c28f10:#109-t.remark#;#109-t.fj#;#61-wf_name#;#61-uni_key#;#61-spinfo_serialno#;#0-userinfo.username#;#0-userinfo.userid#"
+    ],
+    "post_check": true,
+    "acts": "YBX_JSONDATA['审批']['审批日志入口'] == '待分发列表':791@YBX_JSONDATA['审批']['审批日志入口'] != '待分发列表':74",
+    "affects": "",
+    "jscontent": "",
+    "clickquery": true,
+    "clickqueryhint": "您确定要拒绝吗？",
+    "autojump": false,
+    "btn_type": "normal",
+    "user_btn_ico": "",
+    "wf_enabled": true,
+    "wf_name": "#61-WF_NAME#",
+    "wf_state": "reject",
+    "wf_unikey": "",
+    "wf_paramtype": "input",
+    "wf_trans": "APPROVAL",
+    "wf_comment": "#109-t.remark#",
+    "wf": {
+      "wfname": "#61-WF_NAME#",
+      "wfact": "APPROVAL",
+      "wfunikey": "#C-wf_inst.uni_key#",
+      "wfkey": "#C-wf_inst.basetable_key#",
+      "wfcomment": "#109-t.remark#",
+      "wfcollab": "none",
+      "wfvarstr": ""
+    },
+    "wfNodeId": "#C-wf_inst.node_id#",
+    "hasIntf_beforeclick": false,
+    "hasIntf_afterclick": false,
+    "btn_top": "false",
+    "btn_bottom": "true",
+    "btn_left": "false",
+    "btn_title": "false",
+    "sign_enabled": false,
+    "hint": "",
+    "btn_roles": "",
+    "customFunc": "",
+    "numSql": "",
+    "btnAlign": "left",
+    "wfsignenabled": false,
+    "wfsignstyle": "custom",
+    "wfsignstylevar": "#105-signtype#",
+    "customCSS": "",
+    "btnOptions": {
+      "allowPushToPageHeader": "Y",
+      "allowFold": "Y",
+      "visibleJSCond": "1==1",
+      "asyncExecute": "N",
+      "btnOrderVariant": ""
+    }
+  },
+  "normalizers": {},
+  "history": [
+    {
+      "kind": "migration",
+      "date": "2026-11-29",
+      "baseline": "802aad0",
+      "conclusion": "沿用已固定的SHA及指纹口径，新增规范化声明和换版历史"
+    },
+    {
+      "kind": "extension",
+      "date": "2026-12-02",
+      "conclusion": "新增W76申请人508节点拒绝按钮(021A49D609EF44ABA8264E1771C03D63)及before_lc_reject前置校验指纹"
+    }
+  ]
 }

@@ -42,12 +42,19 @@ def verify_members(root):
             'source_tree_sha256': digest(encoded(files)),
         }
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    from build_distribution import validate_member
+
     for item in manifest['files']:
+        validate_member(item['path'], b'')
         relative = Path(item['path'])
         if relative.is_absolute() or '..' in relative.parts:
             raise ValueError('清单成员越界')
         path = root / relative
-        if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != item['sha256']:
+        if path.is_symlink():
+            raise ValueError('包成员为链接：' + item['path'])
+        raw = path.read_bytes()
+        validate_member(item['path'], raw)
+        if hashlib.sha256(raw).hexdigest() != item['sha256']:
             raise ValueError('包成员不完整或已变化：' + item['path'])
     return {**manifest, 'verification_mode': 'release_manifest'}
 
@@ -99,10 +106,21 @@ async def check_mcp(root, material, workspace):
             return result.structured_content
 
         assert 'reimbursement_standards_init' in names
+        flow = await invoke('reimbursement_capabilities', {'intent': 'flow'})
+        assert flow['platform']['backend'] == 'not_probed'
+        manual = await invoke(flow['next_action']['tool'], flow['next_action']['arguments'])
+        assert 'flow_overview' in manual['text']
+        parsers = await invoke('reimbursement_flow_overview', {'section': 'parsers'})
+        assert len(parsers['parsers']) == 17
         discovery = await invoke('reimbursement_capabilities', {'intent': 'rules'})
         assert discovery['platform']['registration_checked'] is False
         assert discovery['platform']['bridge_status_checked'] is False
         assert 'registration_path' not in discovery['platform']
+        services = await invoke('reimbursement_services', {'query': '国内差旅', 'purpose': 'prepare'})
+        assert services['status'] == 'needs_case' and not services['system_write']
+        assert services['next_action']['tool'] == 'reimbursement_cases'
+        unsupported = await invoke('reimbursement_services', {'query': '借款'})
+        assert unsupported['status'] == 'needs_adapter' and not unsupported['financial_action_started']
         empty = await invoke('reimbursement_cases', {})
         assert empty['cases'] == []
         guide = await invoke('reimbursement_guide', {'topic': 'quickstart'})
@@ -128,6 +146,7 @@ async def check_mcp(root, material, workspace):
             'ok': True,
             'protocol': 'stdio',
             'tools_discovered': len(names),
+            'flow_parsers': len(parsers['parsers']),
             'json_routes_verified': True,
             'browser_actions_executed': False,
         }

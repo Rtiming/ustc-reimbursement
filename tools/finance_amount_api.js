@@ -2,7 +2,7 @@
 async function reimbursementAmountDefinition(http,winno,expected){
   const d=await http.post('loadDefinition.action?type=W',{winno,projid:'WF_YBX'});
   const p=Object.fromEntries(['wins','funcs','funcMap','actMap'].map(k=>[k,d[k]]));
-  const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(ReimbursementNativeForm.canonical(p)))))].map(n=>n.toString(16).padStart(2,'0')).join('');
+  const hash=await ReimbursementPageContract.sha256(JSON.stringify(ReimbursementNativeForm.canonical(p)));
   if(hash!==expected)throw Error('AMOUNT_API_DEFINITION_CHANGED:'+winno);
   return d;
 }
@@ -118,6 +118,19 @@ async function reimbursementAmountAllocate(c){
   return{state:'saved',original:read.rows,target,owned_invoice_guids:guids,independent_query_readback:true,requests:[...read.requests,...meta.requests,...invoices.requests,...requests,...after.requests]};
 }
 
+function reimbursementAmountItineraryWarnings(doc){
+  const result=[];
+  for(const row of doc.querySelectorAll('tr')){
+    const cells=Array.from(row.children||[]).filter(cell=>['TD','TH'].includes(cell.tagName));
+    if(!cells.some(cell=>!cell.querySelector('table')&&/行程不完整/.test(cell.textContent)))continue;
+    const links=Array.from(row.querySelectorAll('[onclick],[href],[title]')).map(node=>({
+      text:node.textContent.trim(),onclick:node.getAttribute('onclick'),href:node.getAttribute('href'),title:node.getAttribute('title')
+    }));
+    result.push({text:row.textContent.trim(),cells:cells.map(cell=>cell.textContent.trim()),links,html:row.outerHTML||''});
+  }
+  return result;
+}
+
 async function reimbursementAmountInspect(c){
   const requests=[],http=createReimbursementHttp(c.expected_userid,{prefix:'AMOUNT_API',requests,timeout:15000,allowed:['definition','binding','detailsTemplate','printDocument']});
   if(http.contextCopy().get('0-SHOW_ZFJE')==='Y')throw Error('AMOUNT_API_SPECIAL_SELF_PAY_FORMULA_NOT_IN_SCOPE');
@@ -129,11 +142,8 @@ async function reimbursementAmountInspect(c){
   const main=await reimbursementAmountDefinition(http,'41',contract.main_definition_sha256);
   const open=main.wins.flatMap(w=>w.func_btns||[]).filter(b=>b.btnguid===contract.open_button.btnguid);
   if(open.length!==1||JSON.stringify(ReimbursementNativeForm.canonical(open[0]))!==JSON.stringify(ReimbursementNativeForm.canonical(contract.open_button)))throw Error('AMOUNT_API_OPEN_DEFINITION_CHANGED');
-  const hash=async text=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)))].map(n=>n.toString(16).padStart(2,'0')).join('');
-  for(const [name,expected]of [['bx_frame_print.jsp',c.submission_contract.shell_sha256],['bx_dtl.jsp',c.submission_contract.inner_sha256]]){
-    const text=await http.post('redirectCustomPage.action',{url:'Customize/customPrint/'+name},'text');
-    if(await hash(text)!==expected)throw Error('AMOUNT_API_PRINT_HANDLERS_CHANGED');
-  }
+  const hash=ReimbursementPageContract.sha256;
+  await reimbursementCheckPrintTemplates(http,c.submission_contract,'AMOUNT_API_PRINT_HANDLERS_CHANGED');
   const html=await http.post('ybxPrint_yb4PrintHtml.action',{printModel:'P',printType:'报销确认',serialno:c.serial,byear:'',dbserver:'',bxId:'',appName:'YBX',bxOrderid:'',sign:'',jsonData:encodeURI('YB!P!NEW!P!'+c.serial+'!P!报销确认!P!'+c.expected_userid+'!P!undefined')},'text');
   const doc=new DOMParser().parseFromString(html,'text/html'),payroll=Boolean(c.remuneration_native_source)&&c.system_mode==='remuneration';
   let salary=null;
@@ -143,12 +153,13 @@ async function reimbursementAmountInspect(c){
     const read=await reimbursementRemunerationInspect(c);salary=reimbursementRemunerationPreview(doc,read,c);requests.push(...read.requests);
   }
   const entries=payroll?[]:reimbursementAmountInventory(doc,c.serial,Boolean(c.allowance_native_source)&&bill['t.bx_type']==='2');
-  const selected=entries.filter(e=>e.group===c.group&&e.subject===c.subject);
+  const selected=entries.filter(e=>e.group===c.group&&e.subject===c.subject&&
+    (!c.group_key||e.parameters.split('&')[2]===c.group_key));
   if(selected.length>1)throw Error('AMOUNT_API_TARGET_GROUP_NOT_UNIQUE');
   const report={ok:true,complete:true,action:'amount-inspect',case_id:c.case_id,serial:c.serial,expected_userid:c.expected_userid,business_transport:'native_http',
     bill,basic_sections:basic.sections,entries,entry:selected[0]||null,target_group_found:selected.length===1,rows:null,amount_rows_complete:false,system_write:false,save_dispatched:false,
-    page_context_modified:false,definition_sha256:contract.definition_sha256,document_sha256:await hash(html),requests:[...list.requests,...basic.requests,...requests]};
-  if(c.include_categories===true)report.categories=reimbursementCategoriesInventory(doc,c.serial,c.allow_category_project_rows===true);
+    page_context_modified:false,definition_sha256:contract.definition_sha256,document_sha256:await hash(html),itinerary_warnings:reimbursementAmountItineraryWarnings(doc),requests:[...list.requests,...basic.requests,...requests]};
+  if(c.include_categories===true)report.categories=reimbursementCategoriesInventory(doc,c.serial,c.allow_category_project_rows===true,c.category_health===true);
   if(payroll)report.salary=salary;
   if(c.initialization_verified===true){
     if(selected.length!==1)throw Error('AMOUNT_API_INITIALIZED_GROUP_MISSING');
@@ -167,12 +178,30 @@ async function reimbursementAmountInspect(c){
     if(total!==ReimbursementHttpValues.moneyCents(selected[0].amount)){
       const used=await reimbursementBusinessApi({...c,action:'bill-read',domain:'used_invoices',contracts:c.used_contracts,expected_amount:actual});
       const sections=used.sections.filter(s=>s.funcno==='533'&&s.complete===true),owned=sections.length===1?sections[0].rows:[];
-      if(total!==cents||owned.length!==rows.length||new Set(owned.map(r=>r['t.tk_guid'])).size!==rows.length||rows.some(row=>{
-        const hits=owned.filter(r=>r['t.tk_guid']===row['t.tk_guid']);return hits.length!==1||hits[0]['t.serial_no']!==c.serial||
+      const unmatched=rows.filter(row=>{
+        const hits=owned.filter(r=>r['t.tk_guid']===row['t.tk_guid']);
+        return hits.length!==1||hits[0]['t.serial_no']!==c.serial||
           ReimbursementHttpValues.moneyCents(hits[0]['t.tk_total_amt'])!==ReimbursementHttpValues.moneyCents(row['t.invoice_amt'])||
           !String(hits[0]['t.tk_code_abst']).includes(String(row['t.t_desc']).match(/(?<!\d)\d{20}(?!\d)/)[0]);
-      }))throw Error('AMOUNT_API_EDITOR_SCOPE_NOT_COMPLETE_BILL');
-      report.editor_scope='whole_bill';report.owned_invoice_rows=owned;requests.push(...used.requests);
+      });
+      const ownedGuids=new Set(owned.map(r=>r['t.tk_guid']));
+      const family=entries.filter(entry=>entry.group===selected[0].group);
+      const familyTotal=family.reduce((sum,entry)=>sum+ReimbursementHttpValues.moneyCents(entry.amount),0n);
+      const completeOwnership=owned.length>0&&ownedGuids.size===owned.length&&!unmatched.length;
+      if(completeOwnership&&total===cents&&owned.length===rows.length){
+        report.editor_scope='whole_bill';report.owned_invoice_rows=owned;
+      }else if(completeOwnership&&family.length>1&&total===familyTotal&&total<cents&&rows.length<owned.length&&c.categories_contract){
+        // 学校按费用分组生成F390，Q305的已选行保留同组各科目的完整票据范围。
+        const category=await reimbursementCategoriesCandidates(c);
+        reimbursementAmountCheckGroupInvoices(category,family,guids,ownedGuids);
+        report.editor_scope='expense_group';report.owned_invoice_rows=owned.filter(row=>guids.has(row['t.tk_guid'].toLowerCase()));
+        requests.push(...category.requests);
+      }else{
+        throw Error('AMOUNT_API_EDITOR_SCOPE_NOT_COMPLETE_BILL:'+JSON.stringify({
+          group_cents:String(ReimbursementHttpValues.moneyCents(selected[0].amount)),editor_cents:String(total),
+          bill_cents:String(cents),editor_rows:rows.length,owned_rows:owned.length,unmatched_rows:unmatched.length}));
+      }
+      requests.push(...used.requests);
     }
     report.rows=rows;report.amount_rows_complete=true;report.requests=[...list.requests,...basic.requests,...requests];
     if(c.include_invoice_allocations===true){
@@ -203,8 +232,33 @@ async function reimbursementAmountInitialize(c){
     state:dispatched?'unknown_initialization_recover_original':'rejected_before_dispatch',error:String(error.message),requests,requires_independent_readback:true};}
 }
 
+function reimbursementAmountCheckGroupInvoices(category,family,editorGuids,ownedGuids){
+  const keys=new Set(family.map(entry=>entry.parameters.split('&')[2]));
+  const selectedKeys=new Set(),inside=new Set(),outside=new Set();
+  for(const group of category.groups){
+    const key=group.current.group_key;
+    const matches=group.candidates.filter(row=>row['t.select_flag']==='已选');
+    const ids=matches.length===1?matches[0]['t.tk_guids'].split(','):[];
+    if(!ids.length||new Set(ids).size!==ids.length||ids.some(id=>!ownedGuids.has(id)))
+      throw Error('AMOUNT_API_EDITOR_CATEGORY_INVOICE_SCOPE');
+    const inGroup=keys.has(key);
+    if(inGroup){
+      const entry=family.find(row=>row.parameters.split('&')[2]===key);
+      if(selectedKeys.has(key)||entry.subject!==group.current.subject||entry.group!==group.current.group||
+          ReimbursementHttpValues.moneyCents(entry.amount)!==ReimbursementHttpValues.moneyCents(group.current.amount))
+        throw Error('AMOUNT_API_EDITOR_CATEGORY_INVOICE_SCOPE');
+      selectedKeys.add(key);
+    }
+    const bucket=inGroup?inside:outside;
+    for(const id of ids)bucket.add(id.toLowerCase());
+  }
+  if(selectedKeys.size!==keys.size||inside.size!==editorGuids.size||inside.size+outside.size!==ownedGuids.size||
+      [...inside].some(id=>!editorGuids.has(id)||outside.has(id)))
+    throw Error('AMOUNT_API_EDITOR_CATEGORY_INVOICE_SCOPE');
+}
+
 function reimbursementAmountVerifyGroups(before,after){
-  const money=ReimbursementHttpValues.moneyCents,whole=before.editor_scope==='whole_bill';
+  const money=ReimbursementHttpValues.moneyCents,whole=before.editor_scope==='whole_bill',family=before.editor_scope==='expense_group';
   const delta=money(before.bill['t.total_amt'])-money(after.bill['t.total_amt']);
   if(delta<0n||after.entries.length!==before.entries.length)throw Error('AMOUNT_API_POST_GROUP_SET');
   let originalTotal=0n,currentTotal=0n;
@@ -213,10 +267,10 @@ function reimbursementAmountVerifyGroups(before,after){
     if(found.length!==1)throw Error('AMOUNT_API_POST_GROUP_SET');
     for(const key of Object.keys(entry))if(key!=='amount'&&found[0][key]!==entry[key])throw Error('AMOUNT_API_OTHER_GROUP_CHANGED');
     const old=money(entry.amount),now=money(found[0].amount);originalTotal+=old;currentTotal+=now;
-    if(whole){if(now>old||now<0n)throw Error('AMOUNT_API_GROUP_AMOUNT_INCREASED');}
+    if(whole||family&&entry.group===before.entry.group){if(now>old||now<0n)throw Error('AMOUNT_API_GROUP_AMOUNT_INCREASED');}
     else if(now!==old-(entry.parameters===before.entry.parameters?delta:0n))throw Error('AMOUNT_API_OTHER_GROUP_CHANGED');
   }
-  if(whole&&(originalTotal!==money(before.bill['t.total_amt'])||currentTotal!==money(after.bill['t.total_amt'])))throw Error('AMOUNT_API_GROUP_TOTAL_NOT_COMPLETE');
+  if((whole||family)&&(originalTotal!==money(before.bill['t.total_amt'])||currentTotal!==money(after.bill['t.total_amt'])))throw Error('AMOUNT_API_GROUP_TOTAL_NOT_COMPLETE');
 }
 
 async function reimbursementAmountSave(c){
@@ -225,7 +279,7 @@ async function reimbursementAmountSave(c){
     if(c.execute!==true||!c.pending_registered||!c.expected_plan||c.initialization_verified!==true||c.reduction?.schema!=='ustc-native-invoice-reduction-preparation-v1')throw Error('AMOUNT_API_REDUCTION_INTENT_REQUIRED');
     prepared=await reimbursementAmountInspect(c);
     if(!prepared.amount_rows_complete)throw Error('AMOUNT_API_COMPLETE_ROWS_REQUIRED');
-    for(const key of ['bill','basic_sections','entries','entry','rows','definition_sha256',...(c.include_invoice_allocations?['allocation_tree']:[])])if(JSON.stringify(ReimbursementNativeForm.canonical(prepared[key]))!==JSON.stringify(ReimbursementNativeForm.canonical(c.expected_plan[key])))throw Error('AMOUNT_API_REDUCTION_DRIFT');
+    for(const key of ['bill','basic_sections','entries','entry','rows','editor_scope','owned_invoice_rows','definition_sha256',...(c.include_invoice_allocations?['allocation_tree']:[])])if(JSON.stringify(ReimbursementNativeForm.canonical(prepared[key]))!==JSON.stringify(ReimbursementNativeForm.canonical(c.expected_plan[key])))throw Error('AMOUNT_API_REDUCTION_DRIFT');
     const claims=c.reduction.rows;
     if(!Array.isArray(claims)||claims.length!==prepared.rows.length||new Set(claims.map(r=>r.invoice_guid)).size!==claims.length)throw Error('AMOUNT_API_FULL_CLAIMS_REQUIRED');
     let before=0n,after=0n;const target=[];
@@ -240,8 +294,8 @@ async function reimbursementAmountSave(c){
     if(before!==ReimbursementHttpValues.moneyCents(c.reduction.current_total)||after!==ReimbursementHttpValues.moneyCents(c.reduction.claim_total)||billTotal<ReimbursementHttpValues.moneyCents(c.expected_final_amount))throw Error('AMOUNT_API_TOTAL_OR_FINAL_GOAL');
     const decimal=n=>String(n/100n)+'.'+String(n%100n).padStart(2,'0');
     const groupAfter=ReimbursementHttpValues.moneyCents(prepared.entry.amount)-delta;
-    if(groupAfter<0n)throw Error('AMOUNT_API_GROUP_REDUCTION_EXCEEDS_GROUP');
-    const report={...prepared,action:'amount-save',target_rows:target,target_group_total:prepared.editor_scope==='whole_bill'?null:decimal(groupAfter),expected_bill_total:decimal(billTotal),
+    if(!prepared.editor_scope&&groupAfter<0n)throw Error('AMOUNT_API_GROUP_REDUCTION_EXCEEDS_GROUP');
+    const report={...prepared,action:'amount-save',target_rows:target,target_group_total:prepared.editor_scope?null:decimal(groupAfter),expected_bill_total:decimal(billTotal),
       final_target_reached:billTotal===ReimbursementHttpValues.moneyCents(c.expected_final_amount),requires_independent_readback:true};
     if(!delta)return{...report,ok:true,system_write:false,save_dispatched:false,financial_amount_save_requested:false,
       state:'already_matches_independent_readback_required',branch:{source:'no_save_required',count:null,allocation_required:false}};
@@ -283,16 +337,36 @@ async function reimbursementAmountSave(c){
 // staging rows from persisted storage; never issue the monetary save again.
 async function reimbursementAmountRecoverPersisted(c){
   if(!c.persistence_recovery||c.action!=='recover'||c.execute!==false||c.budget_allocations?.length)throw Error('AMOUNT_API_PERSISTENCE_RECOVERY_SCOPE');
-  const before=c.expected_plan,post=await reimbursementAmountInspect({...c,initialization_verified:false});
-  if(before.editor_scope!=='whole_bill')throw Error('AMOUNT_API_PERSISTENCE_RECOVERY_NOT_WHOLE_BILL');
+  const before=c.expected_plan,wildcard=c.resolve_wildcard_subject===true;
+  if(!wildcard&&before.editor_scope!=='whole_bill')throw Error('AMOUNT_API_PERSISTENCE_RECOVERY_NOT_WHOLE_BILL');
+  const post=await reimbursementAmountInspect({...c,initialization_verified:false});
+  let actual=c;
+  const normalize=observed=>{
+    if(!wildcard)return observed;
+    const old=before.entries[0],next=observed.entries[0];
+    if(c.subject!=='*'||before.entries.length!==1||observed.entries.length!==1||old.subject!=='*'||old.group!==c.group||next.group!==old.group||!/^\d{5,12}$/.test(next.subject))throw Error('AMOUNT_API_PERSISTENCE_WILDCARD_SCOPE');
+    const parameters=old.parameters.split('&'),replacement=next.parameters.split('&');
+    if(parameters.length!==3||replacement.length!==3||parameters[0]!==replacement[0]||parameters[2]!==replacement[2]||parameters[1].trim()!=='*'||replacement[1].trim()!==next.subject||
+       next.title!==old.title||next.handler!==old.handler.replace(old.parameters,next.parameters))throw Error('AMOUNT_API_PERSISTENCE_WILDCARD_BINDING');
+    const entry={...old,amount:next.amount};
+    return {...observed,entries:[entry],entry};
+  };
   const target=ReimbursementHttpValues.moneyCents(before.bill['t.total_amt'])-ReimbursementHttpValues.moneyCents(c.reduction.change_total);
   if(ReimbursementHttpValues.moneyCents(post.bill['t.total_amt'])!==target)throw Error('AMOUNT_API_PERSISTENCE_RECOVERY_TOTAL');
-  reimbursementAmountVerifyGroups(before,post);
-  for(const k of Object.keys(before.bill))if(k!=='t.total_amt'&&post.bill[k]!==before.bill[k])throw Error('AMOUNT_API_PERSISTENCE_RECOVERY_BILL_DRIFT');
+  reimbursementAmountVerifyGroups(before,normalize(post));
+  if(wildcard){
+    actual={...c,subject:post.entries[0].subject};
+    post.entry=post.entries[0];
+    post.target_group_found=true;
+  }
+  const defaultProject=wildcard&&before.bill['t.uni_prj_code']===''&&/^[A-Z]{2}\d{10}$/.test(post.bill['t.uni_prj_code']||'')?post.bill['t.uni_prj_code']:null;
+  for(const k of Object.keys(before.bill))if(k!=='t.total_amt'&&!(k==='t.uni_prj_code'&&defaultProject)&&post.bill[k]!==before.bill[k])throw Error('AMOUNT_API_PERSISTENCE_RECOVERY_BILL_DRIFT');
   if(JSON.stringify(post.basic_sections)!==JSON.stringify(before.basic_sections))throw Error('AMOUNT_API_PERSISTENCE_RECOVERY_BASIC_DRIFT');
-  const refresh=await reimbursementAmountInitialize({...c,execute:true,pending_registered:true,initialization_verified:false,expected_plan:post});
+  const refresh=await reimbursementAmountInitialize({...actual,execute:true,pending_registered:true,initialization_verified:false,expected_plan:post});
   if(!refresh.ok||refresh.initialized!==true||refresh.financial_amount_save_requested!==false)throw Error('AMOUNT_API_PERSISTENCE_RECOVERY_REFRESH');
-  const after=await reimbursementAmountInspect({...c,initialization_verified:true});
-  reimbursementAmountVerifyGroups(before,after);
-  return {...after,persistence_recovery:{original:c.persistence_recovery,refresh,monetary_save_replayed:false,temporary_editor_refreshed:true}};
+  const after=await reimbursementAmountInspect({...actual,initialization_verified:true});
+  reimbursementAmountVerifyGroups(before,normalize(after));
+  if(defaultProject&&after.bill['t.uni_prj_code']!==defaultProject)throw Error('AMOUNT_API_PERSISTENCE_RECOVERY_DEFAULT_DRIFT');
+  return {...after,persistence_recovery:{original:c.persistence_recovery,refresh,monetary_save_replayed:false,temporary_editor_refreshed:true,
+    ...(defaultProject?{observed_default_project:defaultProject}:{})}};
 }

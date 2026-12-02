@@ -8,6 +8,16 @@ from pathlib import Path
 from contextlib import contextmanager
 
 
+def runtime_local(root):
+    local = root / '.local'
+    # Windows私有运行文件使用原检出的物理路径，且只认可固定工作树的链接目标。
+    if (sys.platform == 'win32' and root.name == 'finance-runtime'
+            and root.parent.name == '.local' and local.is_symlink()
+            and local.resolve(strict=True) == root.parent):
+        return root.parent
+    return local
+
+
 @contextmanager
 def file_lock(path, *, busy_message='原任务仍持有锁，请等待原任务完成'):
     """共享OS文件锁；本地材料和安装不依赖财务桥支持的平台。"""

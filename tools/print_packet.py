@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import io
 import json
 import re
 from decimal import Decimal
@@ -165,7 +166,17 @@ class Packet:
 
     def add_source(self, item):
         file = self.root / item['path']
-        original = fitz.open(file)
+        # 飞书下载可能保留.png文件名但实际是WebP；仅在内存无损转码，保留原件及SHA。
+        with file.open('rb') as stream:
+            header = stream.read(12)
+        webp = header[:4] == b'RIFF' and header[8:12] == b'WEBP'
+        if webp:
+            buffer = io.BytesIO()
+            with Image.open(file) as image:
+                image.save(buffer, format='PNG')
+            original = fitz.open(stream=buffer.getvalue(), filetype='png')
+        else:
+            original = fitz.open(file)
         if file.suffix.lower() != '.pdf':
             source = fitz.open('pdf', original.convert_to_pdf())
             original.close()
@@ -203,10 +214,11 @@ class Packet:
         x = self.left + (self.usable_width - target_width) / 2
         rect = fitz.Rect(x, self.y, x + target_width, self.y + target_height)
         missing_fonts = [font[3] for font in source.get_page_fonts(index) if not source.extract_font(font[0])[3]]
-        if missing_fonts:
-            # 有些原始发票未嵌入字体。固定为已核看的高清页面，避免换设备打印时字体替换。
+        has_annotations = sp.first_annot is not None or sp.first_widget is not None
+        if missing_fonts or has_annotations:
+            # show_pdf_page不带签注／表单外观；与未嵌入字体一样固定高清页面，保留电子章。
             dpi = self.p.get('raster_dpi_for_unembedded_fonts', 300)
-            pix = sp.get_pixmap(matrix=fitz.Matrix(dpi / 72 * scale, dpi / 72 * scale).prerotate(-rotate), clip=clip, alpha=False)
+            pix = sp.get_pixmap(matrix=fitz.Matrix(dpi / 72 * scale, dpi / 72 * scale).prerotate(-rotate), clip=clip, alpha=False, annots=True)
             self.page.insert_image(rect, pixmap=pix)
             render_mode = f'raster_{dpi}dpi'
         else:
@@ -216,6 +228,8 @@ class Packet:
                              'output_rect': list(rect), 'scale': scale, 'render_mode': render_mode,
                              'page_size_pt': [self.width, self.height],
                              'page_orientation': 'landscape' if self.width > self.height else 'portrait',
+                             'source_decode': 'webp_via_lossless_png' if webp else 'mupdf',
+                             'source_has_annotations': has_annotations,
                              'unembedded_source_fonts': missing_fonts})
         self.y += target_height + self.p['gap_pt']
         source.close()

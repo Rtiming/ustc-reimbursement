@@ -57,6 +57,15 @@ class PreReviewStageTests(unittest.TestCase):
         self.assertIsInstance(report,dict);self.assertFalse(report['ok'])
         self.assertTrue(report['errors'])
 
+    def test_qt_single_readback_accepts_only_complete_persisted_aliases(self):
+        self.prepare['original']['0'].update(PARAM_KEY='',PARAM_KEY2='',PARAM_KEY4='')
+        self.execute();r=self.readback();row=r['result']['sections'][0]['rows'][0]
+        row.update(PARAM_KEY='P001',PARAM_KEY2='P001',PARAM_KEY4='P001',LC_APPROVER='',LC_APPROVER_NAME='')
+        self.assertEqual(verify_ack(self.paths,read_json(self.pending),r,'saved')['outcome'],'saved')
+        for key in ['PARAM_KEY','PARAM_KEY2','PARAM_KEY3','PARAM_KEY4','LC_APPROVER','LC_APPROVER_NAME','UNTOUCHED']:
+            bad=copy.deepcopy(r);bad['result']['sections'][0]['rows'][0][key]='OTHER'
+            with self.subTest(key=key),self.assertRaises(ValueError):verify_ack(self.paths,read_json(self.pending),bad,'saved')
+
     def test_wrong_person_uuid_partial_duplicate_and_changed_parameter_rejected(self):
         self.execute()
         for mode in ['person','name','uuid','partial','duplicate','untouched']:

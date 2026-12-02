@@ -4,6 +4,7 @@ import argparse
 from datetime import datetime,timezone
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 from finance_native_create import ref,checked,checked_text,frozen,read,sha
@@ -38,6 +39,10 @@ def preparation(c,envelope,*,rows=False):
         raise ValueError('须完整同案同号本人HTTP金额检查')
     if rows and(b.get('amount_rows_complete')is not True or not b.get('rows')or b.get('target_group_found')is not True):
         raise ValueError('金额行须在原初始化后完整独立读取')
+    if c.get('group_key') and b.get('entry') is not None:
+        entry = b['entry']
+        if entry['parameters'].split('&')[-1] != c['group_key']:
+            raise ValueError('学校返回的报销分组编号与本次请求不同')
     if rows and c.get('include_invoice_allocations')is True and(b.get('allocation_tree_complete')is not True or not isinstance(b.get('allocation_tree'),list)):
         raise ValueError('缺完整独立逐票经费树')
     return b
@@ -51,7 +56,7 @@ def initialization(c,depth=0):
         if c.get('initialization_verified'):raise ValueError('缺原金额初始化证明')
         return None
     original=checked(proof['input']);saved=checked(proof['receipt']);p=preparation(original,checked(proof['prepare']))
-    if original.get('schema')!=SCHEMA or original.get('action')not in {'open','save'}or any(original.get(k)!=c[k]for k in ['case_id','serial','group','subject','expected_userid','tab_id','form']):
+    if original.get('schema')!=SCHEMA or original.get('action')not in {'open','save'}or any(original.get(k)!=c.get(k)for k in ['case_id','serial','group','subject','group_key','expected_userid','tab_id','form']):
         raise ValueError('金额初始化不是同案同分组原任务')
     b=saved.get('result',{});is_save=original['action']=='save'
     if is_save:
@@ -71,11 +76,14 @@ def command(service,request,folder):
     from finance_http import source
     from finance_expense_amount import base_request
     p=request['parameters'];action=p.get('action');bundle,paths=service.resolve(request['case_id']);form=read(paths['form'])
-    import re
     if not re.fullmatch(r'[A-Za-z0-9]{2,40}',str(p.get('expected_userid',''))):raise ValueError('金额HTTP须明确当前本人账号')
     if request['execute']!=(action in {'open','save'}):raise ValueError('仅初始化/保存使用execute，其余为只读')
     if action!='save'and p.get('claims_path')is not None:raise ValueError('逐票申请仅用于save')
     base_request(form,p.get('group'),p.get('subject'),p.get('expected_userid'),p.get('tab_id'))
+    group_key = p.get('group_key')
+    if group_key is not None and (not isinstance(group_key, str)
+            or not re.fullmatch(re.escape(p['group']) + r'!P![A-Za-z0-9_]{1,40}', group_key)):
+        raise ValueError('报销分组编号须与学校回读的费用分组一致')
     if form.get('review',{}).get('workflow_started'):raise ValueError('已有流程，不迁移草稿金额')
     if action not in {'inspect','open','recover','save'}:raise ValueError('HTTP金额仅inspect/open/save/recover，无界面返回动作')
     if action=='recover':
@@ -83,10 +91,10 @@ def command(service,request,folder):
         if prior.get('operation')!='expense_amount'or prior.get('execute')is not True or status['status']in {'queued','running'}:raise ValueError('只恢复已停止原金额任务')
         path=original_folder/'native-amount-input.json';c=read(path)
         saved_path=original_folder/'output.json';saved=read(saved_path)
-        if c.get('action')=='save'and saved.get('phase')=='script_completed'and saved.get('result',{}).get('error')=='AMOUNT_API_PERSISTED_GROUP_TOTAL':
+        if c.get('action')=='save'and saved.get('phase')=='script_completed'and saved.get('result',{}).get('error') in {'AMOUNT_API_PERSISTED_GROUP_TOTAL','AMOUNT_API_POST_GROUP_SET'}:
             from finance_amount_recovery import command as recovery_command
             return recovery_command(service,request,folder,path,saved_path)
-        if any(c.get(k)!=p.get(k)for k in ['group','subject','expected_userid','tab_id'])or c['case_id']!=request['case_id']:raise ValueError('原金额恢复身份不同')
+        if any(c.get(k)!=p.get(k)for k in ['group','subject','group_key','expected_userid','tab_id'])or c['case_id']!=request['case_id']:raise ValueError('原金额恢复身份不同')
         frozen(folder/'amount-recovery-source.json',{'input':ref(path),'original_job_id':job,'no_replay':True})
         return [service.python,str(ROOT/'tools/finance_native_amount.py'),'--input',str(path),'--output',str(folder/'output.json'),'--recover']
     c={'schema':SCHEMA,'case_id':request['case_id'],'serial':form['serial'],'expected_final_amount':form['amount'],
@@ -96,24 +104,31 @@ def command(service,request,folder):
        'used_contracts':read(ROOT/'data/finance_business_contracts.json')['domains']['used_invoices'],
        'funding':form.get('funding',[]),'funding_policy':form.get('funding_policy',{}),
        'amount_contract':read(ROOT/'data/finance_amount_contract.json'),'submission_contract':read(ROOT/'data/finance_submission_contract.json'),
+       'categories_contract':read(ROOT/'data/finance_categories_contract.json'),
        'initialization_verified':False,'include_invoice_allocations':True}
-    if action=='inspect'and(p.get('job_id')or p.get('artifact_id')):
+    if group_key is not None:
+        c['group_key'] = group_key
+    frozen_reader = action=='inspect' and bool(p.get('job_id') or p.get('artifact_id'))
+    if frozen_reader:
         receipt,_,_=service._typed_case_artifact(request['case_id'],p.get('job_id'),p.get('artifact_id'),'expense_amount',['open','save'])
         original_folder=service.job_folder(request['case_id'],p['job_id']);original=read(original_folder/'native-amount-input.json')
         proof={'input':ref(original_folder/'native-amount-input.json'),'prepare':ref(original_folder/'native-amount-prepare.json'),'receipt':ref(receipt)}
         if original['action']=='save'and original.get('reduction',{}).get('change_required')is False:proof=original['initialization']
+        for key in ('amount_contract','submission_contract','categories_contract','basic_contracts','used_contracts'):
+            if key in original:c[key]=original[key]
+            else:c.pop(key,None)
         c.update(initialization_verified=True,initialization=proof)
         initialization(c)
     elif action=='open':
         receipt,_,previous=service._typed_case_artifact(request['case_id'],p.get('source_job_id'),p.get('source_artifact_id'),'expense_amount',['inspect'])
         source_input=service.job_folder(request['case_id'],p['source_job_id'])/'native-amount-input.json';prior=read(source_input)
-        if any(prior.get(k)!=c[k]for k in ['case_id','serial','group','subject','expected_userid','tab_id','form'])or prior.get('initialization_verified'):raise ValueError('初始化仅接受同案原始HTTP分组检查')
+        if any(prior.get(k)!=c.get(k)for k in ['case_id','serial','group','subject','group_key','expected_userid','tab_id','form'])or prior.get('initialization_verified'):raise ValueError('初始化仅接受同案原始HTTP分组检查')
         preparation(c,read(receipt));c['source_inspection']=ref(receipt)
     elif action=='save':
         from finance_expense_amount import prepare_http_reduction
         receipt,data,_=service._typed_case_artifact(request['case_id'],p.get('source_job_id'),p.get('source_artifact_id'),'expense_amount',['inspect'])
         prior=read(service.job_folder(request['case_id'],p['source_job_id'])/'native-amount-input.json')
-        if any(prior.get(k)!=c[k]for k in ['case_id','serial','group','subject','expected_userid','tab_id','form'])or prior.get('initialization_verified')is not True:raise ValueError('减报须同案初始化后的完整HTTP检查')
+        if any(prior.get(k)!=c.get(k)for k in ['case_id','serial','group','subject','group_key','expected_userid','tab_id','form'])or prior.get('initialization_verified')is not True:raise ValueError('减报须同案初始化后的完整HTTP检查')
         initialization(prior);c.update(initialization_verified=True,initialization=prior['initialization'],source_inspection=ref(receipt))
         preparation(c,data,rows=True)
         from material_intake import reject_links
@@ -142,7 +157,8 @@ def command(service,request,folder):
         if (len(c['funding'])>1 or data['result']['allocation_tree'])and not allocations:raise ValueError('多经费/多报销项减报须有完整逐票经费分配计划')
         c['claims']=ref(path);c['budget_allocations']=allocations;c['reduction']=prepare_http_reduction(base_request(form,c['group'],c['subject'],c['expected_userid'],c['tab_id']),data,c['source_inspection'],claims)
     elif any(p.get(k)is not None for k in ['source_job_id','source_artifact_id','claims_path']):raise ValueError('金额检查不接受保存输入')
-    adapter=folder/'native-amount-adapter.js';code=source('amount')
+    adapter=folder/'native-amount-adapter.js'
+    code=checked_text(original['adapter']) if frozen_reader else source('amount')
     if adapter.exists():
         if adapter.read_text()!=code:raise ValueError('原金额适配器源码漂移，不覆盖')
     else:
@@ -169,17 +185,18 @@ def run(input_path,output,*,recover=False):
     c=read(input_path)
     if c.get('schema')!=SCHEMA:raise ValueError('未知金额合同')
     checked(c['form']);checked_text(c['adapter']);initialization(c)
-    if c['amount_contract']!=read(ROOT/'data/finance_amount_contract.json'):raise ValueError('固定金额合同已变')
+    if not recover and not (c['action']=='inspect' and c.get('initialization_verified')) and c['amount_contract']!=read(ROOT/'data/finance_amount_contract.json'):raise ValueError('固定金额合同已变')
     _,paths=bundle(c['bundle']);output=Path(output)
     if recover:
         from assistant_api import atomic_json
+        from finance_frozen_recovery import original_script
         from finance_backend import assert_original_transport
         from edge_runtime import browser_lock,read_marker
         import re
         pending=read(paths['state'].parent/'pending_write.json');v=pending.get('verification',{})
         if pending.get('operation')!='expense_amount:http-'+c['action']or v.get('input')!=ref(input_path):raise ValueError('只恢复原金额初始化pending')
         prepared=preparation(c,checked(v['prepare']));old=read(v['save_receipt']);method='reimbursementAmountSave'if c['action']=='save'else'reimbursementAmountInitialize'
-        if sha(old['script'])!=old.get('source_sha256')or Path(old['script']).read_text()!=script(c,method,{'pending_registered':True,'expected_plan':prepared}):raise ValueError('原初始化源码变化')
+        original_script(old,script(c,method,{'pending_registered':True,'expected_plan':prepared}),error='原初始化源码变化')
         if old.get('phase')=='script_completed':saved=old
         else:
             if old.get('phase')in {'not_dispatched','intent_prepared'}or not re.fullmatch(r'reimbursement-result-[a-f0-9]{32}',str(old.get('result_marker',''))):raise ValueError('原初始化未派发或缺marker，只保留原任务')
@@ -209,8 +226,8 @@ def run(input_path,output,*,recover=False):
     if (paths['state'].parent/'pending_write.json').exists():raise ValueError('上次写入未核，不重新初始化金额')
     source=preparation(c,checked(c['source_inspection']))
     prepared=output.parent/'native-amount-prepare.json';body=preparation(c,browser(c,'reimbursementAmountInspect',prepared))
-    for key in ['bill','basic_sections','entries','entry','definition_sha256']+(['rows','allocation_tree']if c['action']=='save'else[]):
-        if source[key]!=body[key]:raise ValueError('原金额初始化前分组/单据已改变')
+    for key in ['bill','basic_sections','entries','entry','definition_sha256']+(['rows','allocation_tree','editor_scope','owned_invoice_rows']if c['action']=='save'else[]):
+        if source.get(key)!=body.get(key):raise ValueError('原金额初始化前分组/单据已改变')
     if body.get('target_group_found')is not True:raise ValueError('原检查没有目标分组，不能初始化')
     checked(c['form']);begin_write(paths,read(paths['form']),'expense_amount:http-'+c['action'],output.parent,
         {'schema':SCHEMA,'action':c['action'],'input':ref(input_path),'prepare':ref(prepared),'save_receipt':str(output)})
@@ -285,13 +302,15 @@ def verify_saved(c,before,saved,after):
     if after['basic_sections']!=before['basic_sections']:raise ValueError('减报出现其他基本信息变更')
     if len(after['entries'])!=len(before['entries']):raise ValueError('减报分组集合改变')
     whole=before.get('editor_scope')=='whole_bill'
-    if whole and (sum((_amount(e['amount'],native=True)for e in before['entries']),0)!=_amount(before['bill']['t.total_amt'],native=True)or sum((_amount(e['amount'],native=True)for e in after['entries']),0)!=total):raise ValueError('整单类别小计须完整覆盖原金额及减报后金额')
+    family=before.get('editor_scope')=='expense_group'
+    if family and after.get('editor_scope')!='expense_group':raise ValueError('原费用分组范围变化')
+    if (whole or family) and (sum((_amount(e['amount'],native=True)for e in before['entries']),0)!=_amount(before['bill']['t.total_amt'],native=True)or sum((_amount(e['amount'],native=True)for e in after['entries']),0)!=total):raise ValueError('整单类别小计须完整覆盖原金额及减报后金额')
     for old in before['entries']:
         matches=[e for e in after['entries']if e['parameters']==old['parameters']]
         if len(matches)!=1:raise ValueError('减报分组归属变化')
         new=matches[0]
         if any(new[k]!=v for k,v in old.items()if k!='amount'):raise ValueError('减报原分组元数据变化')
-        if whole:
+        if whole or family and old['group']==before['entry']['group']:
             if not 0<=_amount(new['amount'],native=True)<=_amount(old['amount'],native=True):raise ValueError('整单减报不得增加或产生负类别小计')
         else:
             wanted=_amount(old['amount'],native=True)-(delta if old['parameters']==before['entry']['parameters']else 0)
@@ -335,16 +354,30 @@ def verify_ack(previous,envelope,outcome):
        Path(saved['script']).read_text()!=script(c,method,{'pending_registered':True,'expected_plan':p})):
         raise ValueError('原金额初始化尚未取得同任务完整停止回执')
     initialized=b.get('ok')is True and b.get('initialized')is True and b.get('financial_amount_save_requested')is False
+    rejected_open = False
     if is_save:
         if outcome!='saved'or b.get('ok')is not True or b.get('branch',{}).get('allocation_required')is not False:raise ValueError('金额保存须完成原分配分支后才可saved')
+    elif outcome == 'not_applied':
+        requests = b.get('requests', [])
+        refusal = f'#left#font class="cont_tipword_NORMAL"#right#{c["group"]}不可以修改金额。#left#/font#right#@'
+        rejected_open = (b.get('ok') is False and b.get('error') == 'NATIVE_PROTOCOL_RESPONSE_UNKNOWN'
+                         and b.get('financial_amount_save_requested') is False and b.get('native_response') == refusal
+                         and len(requests) == 1 and requests[0].get('endpoint') == 'commonUpdate_responseButtonEvent.action'
+                         and requests[0].get('status') == 'received')
+        if not rejected_open:
+            raise ValueError('未取得学校明确拒绝打开原金额分组的回执')
     elif outcome!='staged'or not initialized:raise ValueError('原初始化只能登记staged，不是金额保存')
     observed=preparation(c,envelope,rows=is_save)
     if datetime.fromisoformat(envelope['dispatch_intent_at_utc'])<=datetime.fromisoformat(saved['executed_at_utc']):raise ValueError('金额独立检查须晚于初始化结束')
     text=Path(envelope['script']).read_text();prefix='(async()=>{'+checked_text(c['adapter'])+';return await reimbursementAmountInspect('
     if sha(envelope['script'])!=envelope.get('source_sha256')or not text.startswith(prefix)or not text.endswith(');})()'):raise ValueError('不是原固定HTTP金额读取源码')
     reader=json.loads(text[len(prefix):-len(');})()')])
-    for key in ['case_id','serial','group','subject','expected_userid','tab_id','form','amount_contract','submission_contract','basic_contracts','used_contracts','funding','funding_policy','include_invoice_allocations']:
-        if reader.get(key)!=c[key]:raise ValueError('金额回读源与原初始化不符：'+key)
+    for key in ['case_id','serial','group','subject','group_key','expected_userid','tab_id','form','amount_contract','submission_contract','basic_contracts','used_contracts','funding','funding_policy','include_invoice_allocations']:
+        if reader.get(key)!=c.get(key):raise ValueError('金额回读源与原初始化不符：'+key)
+    if c.get('categories_contract') != reader.get('categories_contract'):
+        raise ValueError('金额回读的分类契约与原任务不符')
+    if rejected_open and (reader.get('initialization_verified') is not False or reader.get('initialization')):
+        raise ValueError('学校拒绝初始化后只核对原财务值')
     if not is_save and reader.get('initialization_verified') is False and not reader.get('initialization'):
         # A completed initialization is not a financial amount save. This read
         # confirms unchanged financial values, never that editor rows are ready.
@@ -352,6 +385,10 @@ def verify_ack(previous,envelope,outcome):
             raise ValueError('初始化范围回读不能伪称逐票读取完成')
         for key in ['bill','basic_sections','entries','entry']:
             if observed[key]!=p[key]:raise ValueError('原初始化后财务值已变化，保留原任务')
+        if rejected_open:
+            return {'schema':SCHEMA,'stage':'open','outcome':'not_applied','independent_http_readback':True,
+                    'amount_save_requested':False,'financial_amount_verified':False,'editor_rows_verified':False,
+                    'initialization_rejected_by_school':True}
         return {'schema':SCHEMA,'stage':'open','outcome':'staged','native_group_rows':None,
                 'independent_http_readback':True,'amount_save_requested':False,'financial_amount_verified':False,
                 'editor_rows_verified':False,'initialization_completed_financial_values_unchanged':True}

@@ -28,8 +28,8 @@ def verify_unconfigured_creation(manifest,form,native_receipt,readback):
     if hashlib.sha256(raw).hexdigest()!=native_receipt.get('source_sha256'):raise ValueError('原创建源码SHA改变')
     template=(Path(__file__).parent/'create_daily_draft.js').read_text()
     prefix='(()=>{if(location.origin!=="https://cwzh.ustc.edu.cn"||$.getProjID()!=="WF_YBX")throw Error("财务系统不符");return (('+template+')('
-    # SHA仍核对原字节；Windows写入的CRLF只在源码语义比较时统一。
-    source=raw.decode('utf-8').replace('\r\n','\n')
+    # Text-mode generators use CRLF on Windows. The raw-byte SHA is checked above.
+    source=raw.decode('utf-8').replace('\r\n', '\n')
     if not source.startswith(prefix)or not source.endswith('));})()'):raise ValueError('原创建不是固定已核脚本')
     frozen=json.loads(source[len(prefix):-7])
     if frozen.get('selected_invoices') or frozen.get('serial')or frozen.get('draft_creation_requested')or any(frozen.get(k)!=manifest.get(k)for k in ['case_id','expected_count','original_files']):raise ValueError('原创建曾有选择或原始材料已变')
@@ -74,7 +74,7 @@ def classify_draft_readback(result, invoices, envelope=None):
         if str(creation)!=invoices['creation_receipt'] or hashlib.sha256(creation.read_bytes()).hexdigest()!=plan['creation']['sha256'] or body.get('creation_sha256')!=plan['creation']['sha256']:raise ValueError('取消未绑定原创建回执')
         expected='('+CANCEL_SCRIPT+')('+json.dumps(plan['context'],ensure_ascii=False)+')'
         script=Path(native['script']).read_bytes()
-        if script.decode('utf-8').replace('\r\n','\n')!=expected or hashlib.sha256(script).hexdigest()!=native.get('source_sha256') or not completed or body.get('ok') is not True or body.get('action')!='cancel_duplicate_trip_creation_prompt' or body.get('case_id')!=invoices['case_id']:raise ValueError('取消并非本案固定原生操作的明确结果')
+        if script not in (expected.encode('utf-8'), expected.replace('\n', '\r\n').encode('utf-8')) or hashlib.sha256(script).hexdigest()!=native.get('source_sha256') or not completed or body.get('ok') is not True or body.get('action')!='cancel_duplicate_trip_creation_prompt' or body.get('case_id')!=invoices['case_id']:raise ValueError('取消并非本案固定原生操作的明确结果')
         if envelope.get('tab_id')!=plan['tab_id'] or envelope.get('browser_transport')!=native.get('browser_transport') or result.get('identity',{}).get('userid')!=plan['context']['userid'] or datetime.fromisoformat(envelope['executed_at_utc'])<=datetime.fromisoformat(observed_time):raise ValueError('取消后须同标签、同账号且晚于动作的独立回读')
         grids=[g for g in result.get('grids',[]) if str(g.get('funcno'))=='53'];selected=invoices['selected_invoices']
         if len(grids)!=1 or grids[0].get('records')!=len(grids[0].get('rows',[])) or grids[0].get('loading'):raise ValueError('取消回读须完整且就绪的票池')

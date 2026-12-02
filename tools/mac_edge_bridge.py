@@ -1,9 +1,13 @@
-"""历史Mac导入入口；原生工作页实现统一维护在native_finance_bridge。"""
-import sys
+"""Explicit macOS Native Messaging transport; no AppleEvents or fallback backend.
+
+Tab IDs are Chromium IDs only when paired with this connection's namespace and
+the observed window ID. A new host epoch requires a new explicit binding.
+"""
 import argparse
 import json
 from pathlib import Path
 import re
+import sys
 
 import windows_edge_bridge as queue_bridge
 from platform_runtime import is_private_path
@@ -116,6 +120,23 @@ def evaluate(source, tab_id, *, tab_id_namespace, expected_window_id, timeout=20
     LAST_PAGE_READ_STEPS[:] = []
     return result
 
+def portal_access(tab_id, action, *, tab_id_namespace, expected_window_id, timeout=20):
+    if action not in {'inspect','upgrade'}:raise ValueError('未知的财务门户操作；进入子系统用portal_open_entry另开标签')
+    current,target=_target(tab_id,tab_id_namespace,expected_window_id)
+    result=_request('portal-access',{**target,'action':action},timeout=timeout,current=current)
+    if not isinstance(result,str):raise BridgeUnavailable('门户固定动作没有原生字符串回执')
+    return result
+
+
+def portal_open_entry(tab_id, entry, *, expected_userid=None, tab_id_namespace, expected_window_id, timeout=20):
+    """门户标签不导航：由扩展核对门户入口后在同窗口另开后台标签，返回新标签身份。"""
+    current,target=_target(tab_id,tab_id_namespace,expected_window_id)
+    args={**target,'entry':entry}
+    if expected_userid is not None:args['expected_userid']=expected_userid
+    raw=_request('portal-open-entry',args,timeout=timeout,current=current)
+    if not isinstance(raw,str):raise BridgeUnavailable('门户另开入口没有原生字符串回执')
+    return raw
+
 
 def validate_tab(tab_id, foreground=False, *, tab_id_namespace, expected_window_id, timeout=20):
     if foreground: raise BridgeUnavailable('Mac原生标签校验不激活窗口；没有前台回退')
@@ -225,6 +246,13 @@ def close_tab(tab_id, *, tab_id_namespace, expected_window_id, timeout=10):
         raise BridgeUnavailable('关标签未明确成功；不作已关闭结论')
     return {**result, 'backend': BACKEND, 'tab_id_namespace': tab_id_namespace,
             'system_write': False}
+
+
+def tidy_close_tab(args, tab_id_namespace):
+    current, _ = _target(args['tab_id'], tab_id_namespace, args['expected_window_id'])
+    if current['epoch'] != args['expected_epoch']:
+        raise BridgeUnavailable('关页前原生连接身份变化')
+    return _request('tidy-close-tab', args, timeout=8, current=current)
 
 
 def reopen_page(*, close_tab_id=None, window_id=None, silent=True, timeout=20):

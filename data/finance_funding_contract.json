@@ -5,5 +5,15 @@
   "select_button": "953199863E7A4ACC9E7EFDF627735E28",
   "save_button": "8A33CD432F3E45439AC401A76E50E761",
   "native_source": "school WF_YBX W170 including W171; checked 2026-10-28",
-  "write_route": "stage/funding"
+  "write_route": "stage/funding",
+  "native_serializer_sha256": "6e3db45fdead08b2496c01b2ecd715021a62357a77d8a4aa69b8f847e25b4bc4",
+  "normalizers": {},
+  "history": [
+    {
+      "kind": "migration",
+      "date": "2026-11-29",
+      "baseline": "802aad0",
+      "conclusion": "沿用已固定的SHA及指纹口径，新增规范化声明和换版历史"
+    }
+  ]
 }

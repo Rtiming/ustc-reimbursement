@@ -8,11 +8,15 @@ function fixture(mode) {
     calls.push(o);
     return {done(fn) {this.fn = fn; return this;}, fail(fn) {
       if (mode === 'timeout') fn(null, 'timeout');
+      else if(['flaky','permanent','flaky_identity'].includes(mode)&&(mode==='permanent'||calls.length===1)){
+        if(mode==='flaky_identity')user='OTHER';
+        fn({status:0,readyState:0,statusText:'error'},'error');
+      }
       else {if (mode === 'identity') user = 'OTHER'; this.fn(mode === 'login' ? '<html>login.jsp</html>' : {ok: true});}
       return this;
     }};
   }};
-  const context = vm.createContext({window: {jQuery: $}, location: {origin: 'https://cwzh.ustc.edu.cn', pathname: '/YBX/main.jsp'}, performance});
+  const context = vm.createContext({window: {jQuery: $}, location: {origin: 'https://cwzh.ustc.edu.cn', pathname: '/YBX/main.jsp'}, performance,setTimeout:fn=>fn()});
   vm.runInContext(source, context);
   const api = context.createReimbursementHttp('TEST001', {prefix: 'TEST', requests, timeout: 15000, allowed: ['definition', 'query', 'binding']});
   return {api, requests, calls, data, create:options=>context.createReimbursementHttp('TEST001',options),values: vm.runInContext('ReimbursementHttpValues', context)};
@@ -30,11 +34,23 @@ function fixture(mode) {
   await long.post('thirdPartyInterface.action',{interfaceName:'pdfsign2'});
   assert.equal(f.calls.at(-1).timeout,120000);
   for(const allowed of [['definition'],['invoiceOcr','query']])assert.throws(()=>f.create({prefix:'BAD',requests:[],timeout:120000,allowed}));
-  for (const mode of ['timeout', 'identity', 'login']) {
+  for (const mode of ['timeout', 'identity', 'login','flaky']) {
     const g = fixture(mode);
     await assert.rejects(() => g.api.post('loadDefinition.action?type=W', {}));
     assert.equal(g.calls.length, 1); // No retry after an unknown request.
     if (mode === 'timeout') assert.equal(g.requests[0].status, 'unknown');
+  }
+  const recovering=fixture('flaky'),read=recovering.create({prefix:'READ',requests:recovering.requests,timeout:15000,allowed:['binding'],readRecoveryAttempts:2,readRecoveryDelay:2000});
+  await read.post('common_bindSQLDataBackend.action',{sqlid:'a'.repeat(32),cvstr:'bound'});
+  assert.equal(recovering.calls.length,2);assert.deepEqual(recovering.calls[0].data,recovering.calls[1].data);
+  assert.equal(recovering.requests[0].read_recovered,true);assert.equal(recovering.requests[0].read_recovery_attempts[0].status,'unknown');
+  for(const mode of ['permanent','flaky_identity']){
+    const g=fixture(mode),api=g.create({prefix:'READ',requests:g.requests,timeout:15000,allowed:['binding'],readRecoveryAttempts:2});
+    await assert.rejects(()=>api.post('common_bindSQLDataBackend.action',{}));assert.equal(g.calls.length,mode==='permanent'?3:1);
+  }
+  for(const endpoint of ['commonUpdate_responseButtonEvent.action','common_callProc.action','bankCheck_BankCheckDtl.action']){
+    const g=fixture('flaky'),api=g.create({prefix:'WRITE',requests:g.requests,timeout:15000,allowed:['button','procedure','bankCheck'],readRecoveryAttempts:2});
+    await assert.rejects(()=>api.post(endpoint,{}));assert.equal(g.calls.length,1);assert.equal(g.requests[0].status,'unknown');
   }
   assert.equal(f.values.moneyCents('12,345.67'), 1234567n);
   assert.equal(f.values.moneyCents('9007199254740993.01'), 900719925474099301n);

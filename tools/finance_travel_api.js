@@ -2,7 +2,7 @@
 async function reimbursementTravelAirport(c,http){
   const contract=c.travel_contract,requests=http.requests;
   const d=await http.post('loadDefinition.action?type=W',{winno:'325',projid:'WF_YBX'});
-  const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(ReimbursementNativeForm.canonical(Object.fromEntries(['wins','funcs','funcMap','actMap'].map(k=>[k,d[k]])))))))].map(n=>n.toString(16).padStart(2,'0')).join('');
+  const hash=await ReimbursementPageContract.sha256(JSON.stringify(ReimbursementNativeForm.canonical(Object.fromEntries(['wins','funcs','funcMap','actMap'].map(k=>[k,d[k]])))));
   const q=d.funcs.find(f=>String(f.funcno)==='444'),cols=q?.colModel?.map(f=>f.name);
   if(hash!==contract.airport_definition_sha256||q?.tablenames!==contract.airport_query.tablenames||q.needcount!==true||JSON.stringify(cols)!==JSON.stringify(contract.airport_columns))throw Error('TRAVEL_API_AIRPORT_DEFINITION_CHANGED');
   const {data:context,set}=http.contextCopy();

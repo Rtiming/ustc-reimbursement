@@ -6,7 +6,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from validate_config import load, load_basic, load_funding
+from validate_config import STAGE_INPUTS, load, load_stage
 
 ROOT = Path(__file__).resolve().parents[1]
 STAGES = ['basic', 'funding', 'categories', 'expenses', 'payments', 'notes', 'pre-review', 'no-contract', 'audit', 'review']
@@ -54,9 +54,13 @@ def main():
     args = ap.parse_args()
     if args.execute:
         ap.error('native_http_adapter_required: 旧多阶段界面入口不再执行；使用统一stage入口及独立HTTP回读')
-    c = (load_basic if args.steps == 'basic' else load_funding if args.steps == 'funding' else load)(args.case)
     stages = args.steps.split(',')
     if any(x not in STAGES for x in stages): ap.error('未知步骤')
+    if all(stage in STAGE_INPUTS for stage in stages):
+        for stage in stages:
+            c = load_stage(args.case, stage)
+    else:
+        c = load(args.case)
     if 'review' in stages and c.get('review',{}).get('workflow_started'):
         ap.error('本案已有申请人流程，不能再次生成；先按当前状态回读')
     actions = plan(c, stages)

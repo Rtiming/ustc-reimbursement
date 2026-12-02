@@ -1,0 +1,44 @@
+{
+  "schema": "flow-parser-profile.v1",
+  "format": "order_table",
+  "name": "order_meituan",
+  "version": "1",
+  "verification_status": "synthetic_ready",
+  "platform": "美团",
+  "channel": "美团",
+  "kind": "平台订单",
+  "formats": ["csv", "xlsx", "json"],
+  "encodings": ["utf-8-sig", "gb18030"],
+  "detect": {
+    "any_line_contains": ["美团订单明细", "美团外卖订单明细", "美团订单号", "\"platform\": \"美团\""]
+  },
+  "header": {
+    "required": ["platform_order_ref", "ordered_at", "payable_amount"]
+  },
+  "columns": {
+    "platform_order_ref": ["平台订单号", "订单号", "美团订单号"],
+    "ordered_at": ["下单时间", "创建时间"],
+    "merchant": ["商家名称", "门店名称"],
+    "status": ["订单状态"],
+    "items_amount": ["商品小计", "商品原价"],
+    "fee_amount": ["配送与包装费", "配送费"],
+    "discount_amount": ["优惠合计", "满减与红包"],
+    "payable_amount": ["实付金额", "订单实付"],
+    "payment_channel": ["支付渠道"],
+    "payment_ref": ["支付交易号", "支付单号"],
+    "line_no": ["行号"],
+    "sku_ref": ["商品编号"],
+    "item_title": ["商品名称", "菜品名称"],
+    "quantity": ["数量"],
+    "gross_amount": ["单品原价", "商品金额"],
+    "item_discount": ["单品优惠"],
+    "item_fee": ["单品附加费"],
+    "net_amount": ["单品实付"],
+    "reimb_scope": ["报销归属"],
+    "note": ["备注"]
+  },
+  "skip_status": ["已取消", "未支付", "待付款"],
+  "default_category": "餐饮美食",
+  "default_subcategory": "外卖闪购",
+  "time_basis": "下单时间"
+}

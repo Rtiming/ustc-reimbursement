@@ -2,7 +2,7 @@
 async function reimbursementUploadApi(c) {
   const key='__ustcInvoiceHttpUploadV1',requests=[],http=createReimbursementHttp(c.expected_userid,
     {prefix:'UPLOAD_API',requests,timeout:30000,allowed:['definition','button']});
-  const hash=async bytes=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(n=>n.toString(16).padStart(2,'0')).join('');
+  const hash=ReimbursementPageContract.sha256;
   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
   function identities(f) {
     const ids=f.invoice_identities||f.invoice_numbers?.map(number=>({kind:'vat',code:'',number}));

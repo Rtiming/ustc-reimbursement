@@ -1,6 +1,26 @@
 {
   "schema": "ustc-business-read-contracts-v1",
   "domains": {
+    "circulation": [
+      {
+        "winno": "229",
+        "funcno": "331",
+        "tablenames": "@{ybx_query_pc_package.wfp_query_fl_view:#0-userinfo.userid#;#61-serialno#}@ t",
+        "joinconditions": "(!330-COND!   )",
+        "sortname": "t.log_date ASC",
+        "pageSize": 20,
+        "needcount": true,
+        "treeGrid": false,
+        "columns": [
+          "t.log_date",
+          "t.status_name",
+          "t.user_name",
+          "t.user_seat",
+          "t.user_contact",
+          "t.remark"
+        ]
+      }
+    ],
     "basic": [
       {
         "winno": "43",
@@ -610,5 +630,14 @@
         "multifields": ""
       }
     ]
-  }
+  },
+  "normalizers": {},
+  "history": [
+    {
+      "kind": "migration",
+      "date": "2026-11-29",
+      "baseline": "802aad0",
+      "conclusion": "沿用已固定的SHA及指纹口径，新增规范化声明和换版历史"
+    }
+  ]
 }
