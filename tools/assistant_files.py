@@ -8,8 +8,27 @@ import uuid
 from platform_runtime import private_path
 
 
+def _is_windows():
+    return os.name == 'nt'
+
+
 def read_json(path):
-    return json.loads(Path(path).read_text(encoding='utf-8'))
+    target = Path(path)
+    # Windows并发原子替换（如worker更新running.json/status.json）时，MSVCRT io.open可能短暂返回EACCES(errno=13, winerror=None)或WinError 5/32/33。
+    for attempt in range(8):
+        try:
+            return json.loads(target.read_text(encoding='utf-8'))
+        except PermissionError as error:
+            transient = (
+                _is_windows()
+                and (
+                    getattr(error, 'winerror', None) in {5, 32, 33}
+                    or (getattr(error, 'winerror', None) is None and error.errno == 13)
+                )
+            )
+            if not transient or attempt == 7:
+                raise
+            time.sleep(0.01 * 2 ** min(attempt, 3))
 
 
 def atomic_json(path, data):

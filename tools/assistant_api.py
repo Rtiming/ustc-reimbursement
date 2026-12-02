@@ -1146,7 +1146,11 @@ class AssistantService(InvoiceCommandMixin):
         if r['status'] in ['queued', 'running']:
             pidfile = folder/('process.json' if r['status']=='queued' else 'running.json')
             if pidfile.exists():
-                pid = read_json(pidfile).get('worker_pid')
+                try:
+                    pid = read_json(pidfile).get('worker_pid')
+                except FileNotFoundError:
+                    pid = None
+                    r = read_json(folder/'status.json')
                 if type(pid) is int and pid > 0:
                     if process_alive(pid) is False:
                         # 进程可能在首次读状态后正常结束；先保留其刚写下的最终回执。
