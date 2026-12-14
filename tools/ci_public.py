@@ -10,9 +10,29 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 import zipfile
 
 from build_distribution import build
+
+
+def _verify_install_ocr_smoke(package):
+    receipts = sorted((package / '.local/self-checks').glob('*/smoke.json'))
+    if not receipts:
+        raise ValueError('install-ocr未生成smoke.json回执')
+    for path in reversed(receipts):
+        data = json.loads(path.read_text(encoding='utf-8'))
+        mcp = data.get('mcp') or {}
+        if (
+            data.get('ok') is True
+            and mcp.get('ok') is True
+            and mcp.get('protocol') == 'stdio'
+            and (data.get('materials') or {}).get('tested') is True
+            and (data.get('ocr') or {}).get('tested') is True
+            and (data.get('ocr') or {}).get('expected_tokens_found') is True
+        ):
+            return path
+    raise ValueError('install-ocr的smoke.json缺少完整MCP/材料/OCR演练通过回执')
 
 
 def main():
@@ -40,34 +60,41 @@ def main():
     result = {'ok': False, 'steps': steps, 'browser_actions_executed': False,
               'archive_sha256': receipt['archive_sha256'], 'platform': platform.system(), 'machine': platform.machine()}
     try:
+        contracts = [str(path.relative_to(package))
+                     for path in sorted((package / 'tests').glob('test_*'))
+                     if path.suffix in {'.cjs', '.mjs'}]
         commands = [
             ('deployment-plan', [sys.executable, '-B', '-X', 'utf8', '-I', 'tools/portable_install.py', '--config', str(deployment), '--plan']),
             ('install-ocr', install + ['--config', str(deployment)]),
             ('offline-check', install + ['--config', str(deployment), '--check']),
             ('update-launcher', update + ['--help']),
-            ('regression', [str(python), '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_*.py']),
-            ('stdio-material-ocr', [str(python), 'tools/distribution_smoke.py', '--mcp', '--materials', '--ocr', '--output', str(reports / 'smoke.json')]),
+            ('regression', [str(python), 'tools/parallel_tests.py', 'python', '--start-dir', 'tests', '--pattern', 'test_*.py']),
+            # 每个已打包原生合同在三系统并行执行，不能只抽查桥和打印。
+            ('native-contracts', [str(python), 'tools/parallel_tests.py', 'node', *contracts]),
         ]
-        # 每个已打包原生合同在三系统执行，不能只抽查桥和打印。
-        contracts = [('native-' + path.stem, ['node', str(path.relative_to(package))])
-                     for path in sorted((package / 'tests').glob('test_*'))
-                     if path.suffix in {'.cjs', '.mjs'}]
-        commands[-1:-1] = contracts
         for name, command in commands:
+            t0 = time.monotonic()
             print('Running ' + name, flush=True)
             with (reports / (name + '.log')).open('w', encoding='utf-8') as log:
                 process = subprocess.run(command, cwd=package, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=900)
-            steps.append({'name': name, 'returncode': process.returncode})
+            elapsed = round(time.monotonic() - t0, 2)
+            print(f'Finished {name} (exit={process.returncode}, {elapsed}s)', flush=True)
+            steps.append({'name': name, 'returncode': process.returncode, 'elapsed_seconds': elapsed})
             if name == 'deployment-plan' and (package / '.local').exists():
                 raise ValueError('只读部署计划创建了安装状态')
             if process.returncode:
                 print((reports / (name + '.log')).read_text(encoding='utf-8')[-16000:])
                 return 1
+            if name == 'install-ocr':
+                verified_smoke = _verify_install_ocr_smoke(package)
+                shutil.copy2(verified_smoke, reports / 'smoke.json')
         result['ok'] = True
         return 0
     finally:
         for path in (package / '.local/self-checks').glob('*/result.json'):
             shutil.copy2(path, reports / ('self-check-' + path.parent.name + '.json'))
+        for path in (package / '.local/self-checks').glob('*/smoke.json'):
+            shutil.copy2(path, reports / ('smoke-' + path.parent.name + '.json'))
         for path in (package / '.local/self-checks').glob('*/smoke.log'):
             shutil.copy2(path, reports / ('smoke-' + path.parent.name + '.log'))
         for path in (package / '.local/self-checks').glob('*/install.log'):

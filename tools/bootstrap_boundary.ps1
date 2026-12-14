@@ -43,13 +43,23 @@ function Assert-RuntimeEntry($entry) {
 }
 $pending = New-Object 'System.Collections.Generic.Stack[string]'
 $pending.Push($stateRoot)
+$reparseFlag = [IO.FileAttributes]::ReparsePoint
+$dirFlag = [IO.FileAttributes]::Directory
 while ($pending.Count -gt 0) {
-    $item = Get-Item -LiteralPath $pending.Pop() -Force
-    if (-not (Assert-RuntimeEntry $item)) { continue }
-    if ($item.PSIsContainer) {
-        foreach ($child in Get-ChildItem -LiteralPath $item.FullName -Force) {
-            if (-not (Assert-RuntimeEntry $child)) { continue }
-            if ($child.PSIsContainer) { $pending.Push($child.FullName) }
+    $currentPath = $pending.Pop()
+    $currentInfo = [IO.DirectoryInfo]::new($currentPath)
+    if (($currentInfo.Attributes -band $reparseFlag) -ne 0) {
+        $item = Get-Item -LiteralPath $currentPath -Force
+        if (-not (Assert-RuntimeEntry $item)) { continue }
+    }
+    if (($currentInfo.Attributes -band $dirFlag) -ne 0) {
+        foreach ($child in $currentInfo.EnumerateFileSystemInfos()) {
+            $attrs = $child.Attributes
+            if (($attrs -band $reparseFlag) -ne 0) {
+                $item = Get-Item -LiteralPath $child.FullName -Force
+                if (-not (Assert-RuntimeEntry $item)) { continue }
+            }
+            if (($attrs -band $dirFlag) -ne 0) { $pending.Push($child.FullName) }
         }
-    } elseif ($item.FullName -eq $stateRoot) { throw '.local must be a directory / .local须为目录' }
+    } elseif ($currentPath -eq $stateRoot) { throw '.local must be a directory / .local须为目录' }
 }
