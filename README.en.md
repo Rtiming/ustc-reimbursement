@@ -1,16 +1,16 @@
 # USTC Reimbursement Toolkit
 
-[中文](README.md)
+[中文](README.md) | English
 
-A local USTC reimbursement workbench shared by people and AI agents. Import and review materials, connect payment and itinerary evidence, split reviewed invoices into local cases, continue form preparation, handle missing items, and export Excel checklists and A4 attachments. The desktop UI, compact MCP tools and CLI share the same cases, confirmations and recovery records.
+[![Version](https://img.shields.io/badge/version-0.7.0--beta.1-orange.svg)](docs/releases/v0.7.0-beta.1.md)
+[![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#install)
 
-The Windows offline bundle includes a pinned Python runtime and dependencies. Extract it and launch the included installer. School login, SMS verification and real financial acceptance remain separate, on the user’s own computer.
+A reimbursement workbench for the University of Science and Technology of China (USTC), shared by people and AI agents. Import invoices and payment records, link itineraries, split them into cases by rule, continue the online forms, handle missing items, and export Excel checklists and A4 attachments. People work from a desktop entry; agents use MCP or the CLI on the same activities and tasks.
 
-[English](README.en.md) | [中文](README.md)
+It is for students and staff at USTC who regularly handle reimbursements for activities, projects or research groups. This is an independent community project, not an official university service. School login, SMS verification and final confirmation stay with you, on the school's own pages.
 
-A local reimbursement assistant for people and AI agents: document intake and archiving, PDF/OCR, sourced policy profiles, CLI/JSON, and stdio MCP. The browser adapter targets the University of Science and Technology of China (USTC). This is an independent project, not an official university service.
-
-This is **0.7.0-beta.1**, a prerelease for isolated installation, document handling and interface evaluation. See the [bilingual release notes](docs/releases/v0.7.0-beta.1.md). It merges the maintainer's later finance interfaces, login recovery, submission options, category planning and batch export into the public line, together with the 0.6.x human/agent workbench and Windows offline delivery, as one source tree. Historical Windows operations were recorded on an older patched installation; exact-package acceptance and live device acceptance remain separate. Every payment route, live export and the five-minute batch target are not certified. Existing 0.4 installations do not receive these security fixes automatically.
+This is **0.7.0-beta.1**, a prerelease for isolated installation, document handling and interface evaluation ([bilingual release notes](docs/releases/v0.7.0-beta.1.md)). Every payment route, live export and the five-minute batch target are not yet certified, and existing 0.4 installations do not receive these security fixes automatically. The Windows offline bundle includes a pinned Python runtime and dependencies; extract it and launch the included installer.
 
 ## Install
 

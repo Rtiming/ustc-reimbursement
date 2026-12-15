@@ -1,20 +1,16 @@
 # USTC Reimbursement Toolkit
 
-[English](README.en.md)
+中文 | [English](README.en.md)
 
-人工与AI代理共用的中国科大报销工作台。可从桌面入口导入材料、关联付款和行程、按规则分单、继续填报、处理补件并导出Excel与A4附件；代理通过MCP或CLI操作同一活动和任务。
+[![Version](https://img.shields.io/badge/version-0.7.0--beta.1-orange.svg)](docs/releases/v0.7.0-beta.1.md)
+[![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](docs/部署指南.md)
 
-Windows完整离线包包含独立Python和固定依赖，解压后双击“安装报销工作台.cmd”。普通源码包支持Windows、macOS和Linux的安装与离线材料处理；学校财务操作使用本人本机Edge连接。验证码及最终本人确认仍在学校页面完成。
+中国科大报销工作台，供经办人和AI代理共用：导入发票和付款记录，关联行程，按规则分单，继续填报，处理补件，最后导出Excel清单和A4附件。人工从桌面入口操作，代理通过MCP或CLI操作同一批活动和任务。
 
-[中文](README.md) | [English](README.en.md)
+适合在科大经常替活动、项目或课题组跑报销的同学和老师。这是独立社区项目，不是学校官方服务；学校登录、短信验证码和最终确认仍由本人在学校页面完成。
 
-当前版本为0.7.0-beta.1测试版，见[中英文发布说明](docs/releases/v0.7.0-beta.1.md)。本版把维护者内部线此后的财务接口、登录恢复、提交选项、科目规划及批量导出并入公开版，与0.6.x的人工与agent工作台、Windows离线交付合为同一份源码；Windows功能入口见[Windows适配与功能验收](docs/Windows适配与功能验收.md)。精确发行包和各设备真实业务分别验收，不据旧版记录推定全部业务或5分钟整批目标已通过。旧0.4安装不会自动获得本版安全修复。
-
-面向经办人和AI代理的报销辅助工具：材料收件与归档、PDF与OCR、可追溯的共用规则和项目专项、CLI/JSON与stdio MCP，以及中国科大财务网页适配器。
-
-An agent-friendly reimbursement toolkit with local document intake, PDF/OCR,
-scoped policy profiles, CLI/JSON and stdio MCP. The browser adapter targets USTC.
-Independent community project; not an official university service.
+当前是0.7.0-beta.1测试版（[中英文发布说明](docs/releases/v0.7.0-beta.1.md)），适合隔离安装、试用材料处理和接口评估；各类付款方式、真实导出和5分钟整批目标还没有全部验收，旧0.4安装不会自动获得本版的安全修复。Windows完整离线包自带Python和固定依赖，解压后双击“安装报销工作台.cmd”；Windows功能入口见[Windows适配与功能验收](docs/Windows适配与功能验收.md)。
 
 ## 下载与安装
 
