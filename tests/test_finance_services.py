@@ -49,6 +49,9 @@ class FinanceServiceTests(unittest.TestCase):
                     self.assertEqual(result['status'], 'action_guide')
                     self.assertEqual(len(result['action_guides']), 1)
                     body = result['action_guides'][0]['instructions']
+                    if term == '补附件':
+                        self.assertTrue(body.startswith('- **先核状态**'))
+                        self.assertIn('审批完成后补录附件', body)
                     self.assertIn(expected, body)
                     self.assertNotIn(forbidden, body)
                     self.assertFalse(result['financial_action_started'])
