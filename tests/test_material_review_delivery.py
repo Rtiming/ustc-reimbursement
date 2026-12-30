@@ -214,6 +214,19 @@ class DeliveryTest(unittest.TestCase):
             self.assertFalse(remove_runtime(record,old))
             self.assertEqual(json.loads(record.read_text()),new)
 
+    def test_launch_lock_never_writes_a_first_byte_or_changes_legacy_locks(self):
+        from material_review_launch import launch_lock
+        record = self.fixture.root / 'runtime.json'
+        lock = record.with_suffix('.lock')
+        # Windows permits locking past EOF. Writing a sentinel first races the lock holder.
+        with launch_lock(record):
+            self.assertEqual(lock.stat().st_size, 0)
+        self.assertEqual(lock.read_bytes(), b'')
+        lock.write_bytes(b'0')
+        with launch_lock(record):
+            self.assertEqual(lock.stat().st_size, 1)
+        self.assertEqual(lock.read_bytes(), b'0')
+
     def test_changed_runtime_requires_restart_and_parallel_open_reuses(self):
         from concurrent.futures import ThreadPoolExecutor
         path, _ = export_bundle(self.ws, mode='handoff')
