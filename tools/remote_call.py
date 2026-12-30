@@ -101,7 +101,8 @@ def ssh_command(profile: dict, target: str, *, via_mac=False, windows_receiver: 
         path = PureWindowsPath(root)
         if (not path.is_absolute() or not re.fullmatch(r'[A-Za-z]:', path.drive) or
                 '..' in path.parts or any(char in root for char in '"&|<>^%!$()\x60')):
-            raise ValueError('Windows工具目录须为本机盘符内的绝对路径')
+            raise ValueError('Windows远程工具目录须为本机盘符下的绝对路径，不能含上级目录或命令行特殊字符'
+                             '（如 &、%、括号）。可使用中文和空格，例如 D:/本机工具/报销')
         launcher = path / 'tools' / 'reimbursement.cmd'
         command = f'cmd.exe /d /s /c ""{launcher}" call --input -"'
     elif target == 'mac':
