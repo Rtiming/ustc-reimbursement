@@ -19,6 +19,8 @@ On a minimal Debian/Ubuntu system, ask its administrator to provide `curl`, `unz
 1. Download the attached installation ZIP and `SHA256SUMS`. Use `shasum -a 256`, `sha256sum`, or PowerShell `Get-FileHash -Algorithm SHA256` to compare the download.
 2. Extract to a writable, persistent directory. Quote paths containing spaces; Unicode paths are covered by the isolated CI workflow.
 3. Run `sh install.sh` on macOS/Linux or `install.cmd` on Windows. PowerShell requires `./install.cmd`.
+
+   For a Windows trial in a fresh extraction, run `./install.cmd --local-shortcut`. The link stays under `.local/client-configs` in the package. Normal installations use the desktop. Checks and repairs reuse the recorded location. Preview `shortcut_destination` with `--plan`. If an external shortcut is already registered, use a fresh extraction for the trial.
 4. Read the returned `ok` and report path. `.local/self-check-current.json` points to JSON and HTML reports.
 5. Configure your own data directory, profile, rules, and AI client. Browser setup is a separate step.
 

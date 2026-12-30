@@ -32,6 +32,7 @@ def main():
                if os.name == 'nt' else ['sh', str(package / 'install.sh')])
     update = (['cmd.exe', '/d', '/c', r'.\update.cmd']
               if os.name == 'nt' else ['sh', str(package / 'update.sh')])
+    shortcut = ['--local-shortcut'] if os.name == 'nt' else []
     deployment = reports / 'deployment.json'
     deployment.write_text(json.dumps({'schema': 'ustc-deployment-v1',
         'data_dir': str(package / '材料 with spaces'), 'profile_id': 'deployment_ci',
@@ -41,9 +42,9 @@ def main():
               'archive_sha256': receipt['archive_sha256'], 'platform': platform.system(), 'machine': platform.machine()}
     try:
         commands = [
-            ('deployment-plan', [sys.executable, '-B', '-X', 'utf8', '-I', 'tools/portable_install.py', '--config', str(deployment), '--plan']),
-            ('install-ocr', install + ['--config', str(deployment)]),
-            ('offline-check', install + ['--config', str(deployment), '--check']),
+            ('deployment-plan', [sys.executable, '-B', '-X', 'utf8', '-I', 'tools/portable_install.py', '--config', str(deployment), '--plan', *shortcut]),
+            ('install-ocr', install + ['--config', str(deployment), *shortcut]),
+            ('offline-check', install + ['--config', str(deployment), '--check', *shortcut]),
             ('update-launcher', update + ['--help']),
             ('regression', [str(python), '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_*.py']),
             ('stdio-material-ocr', [str(python), 'tools/distribution_smoke.py', '--mcp', '--materials', '--ocr', '--output', str(reports / 'smoke.json')]),
@@ -63,6 +64,13 @@ def main():
             if process.returncode:
                 print((reports / (name + '.log')).read_text(encoding='utf-8')[-16000:])
                 return 1
+            if name in ('install-ocr', 'offline-check') and os.name == 'nt':
+                folder = package.resolve() / '.local/client-configs'
+                record = json.loads((folder / 'desktop-shortcut.json').read_text(encoding='utf-8'))
+                link = Path(record['path'])
+                if link.resolve().parent != folder or not link.is_file() or link.suffix.lower() != '.lnk':
+                    raise ValueError('演练未在当前包内核实快捷方式')
+                result['shortcut_isolated'] = True
         result['ok'] = True
         return 0
     finally:

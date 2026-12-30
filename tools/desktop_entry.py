@@ -46,15 +46,40 @@ def same(value, desired):
             and all(value.get(key) == desired[key] for key in ['arguments', 'description']))
 
 
-def install(root, *, check_only=False, desktop_dir=None):
+def shortcut_destination(root, *, local_shortcut=False):
+    """Plan the destination without asking the Windows shell or creating directories."""
+    if os.name != 'nt':
+        return 'not_windows'
+    folder = Path(root).resolve() / '.local/client-configs'
+    receipt = folder / 'desktop-shortcut.json'
+    if local_shortcut and (folder.resolve() != folder or receipt.is_symlink()):
+        raise ValueError('包内快捷方式目录不应指向其他位置，请换用新解压包')
+    if receipt.is_file():
+        path = Path(read_json(receipt)['path'])
+        if path.parent == folder:
+            return 'package'
+        if local_shortcut:
+            raise ValueError('已有入口位于包外，请使用新解压包试装。原入口保持不变')
+        return 'recorded'
+    return 'package' if local_shortcut else 'desktop'
+
+
+def install(root, *, check_only=False, desktop_dir=None, local_shortcut=False):
     if os.name != 'nt':
         return {'ok': True, 'state': 'not_windows', 'note': '本平台使用已生成的工作台启动入口'}
     root = Path(root).resolve()
     desired = expected(root)
     receipt = root / '.local/client-configs/desktop-shortcut.json'
+    destination = shortcut_destination(root, local_shortcut=local_shortcut)
     if receipt.is_file():
         path = Path(read_json(receipt)['path'])
+        if local_shortcut and path.parent != receipt.parent:
+            raise ValueError('已有入口位置已变更，保留原入口')
     else:
+        if destination == 'package':
+            desktop_dir = receipt.parent
+            if not check_only:
+                desktop_dir.mkdir(parents=True, exist_ok=True)
         desktop = Path(desktop_dir) if desktop_dir else Path(shell(root, {'action': 'desktop'})['path'])
         if not desktop.is_absolute() or not desktop.is_dir() or desktop.is_symlink():
             raise ValueError('当前用户桌面目录不可用，请先核对系统桌面位置')
