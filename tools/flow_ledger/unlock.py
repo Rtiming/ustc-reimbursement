@@ -13,7 +13,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from .store import FlowError, sha256_file
+from .store import FlowError, publish_readonly, sha256_file
 
 
 def member_name(info: zipfile.ZipInfo) -> str:
@@ -66,15 +66,23 @@ def unlock(archive: Path, out_dir: Path, password: str) -> list[dict]:
             for name in names:
                 target = out_dir / name
                 src = stage / name
-                src.chmod(0o444)
-                os.link(src, target)
-                published.append(target)
+                original = src.stat()
+                publish_readonly(src, target)
+                published.append((target, original))
                 receipts.append(dict(file=str(target), sha256=sha256_file(target), bytes=target.stat().st_size,
                                      from_archive=archive.name, archive_sha256=digest))
             return receipts
     except BaseException as exc:
-        for target in published:
-            target.unlink(missing_ok=True)
+        for target, original in published:
+            # 回滚只处理本批已发布的文件。路径已更换或消失时保留现场。
+            try:
+                if not os.path.samestat(original, target.lstat()):
+                    continue
+                if os.name == 'nt':
+                    target.chmod(0o600)
+                target.unlink()
+            except FileNotFoundError:
+                continue
         if isinstance(exc, (zipfile.BadZipFile, RuntimeError, OSError)):
             raise FlowError('无法解压，请核对压缩包、解压码及目标目录') from exc
         raise

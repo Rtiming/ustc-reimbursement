@@ -28,9 +28,9 @@ def main():
     package = extracted / 'ustc-reimbursement'
     env = {**os.environ, 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8'}
     python = package / '.local/mcp-venv' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
-    install = (['cmd.exe', '/d', '/c', 'install.cmd']
+    install = (['cmd.exe', '/d', '/c', r'.\install.cmd']
                if os.name == 'nt' else ['sh', str(package / 'install.sh')])
-    update = (['cmd.exe', '/d', '/c', 'update.cmd']
+    update = (['cmd.exe', '/d', '/c', r'.\update.cmd']
               if os.name == 'nt' else ['sh', str(package / 'update.sh')])
     deployment = reports / 'deployment.json'
     deployment.write_text(json.dumps({'schema': 'ustc-deployment-v1',

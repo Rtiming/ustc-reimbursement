@@ -282,6 +282,7 @@
     "tests/test_finance_workflow_evidence.cjs",
     "tests/test_identifier_text.py",
     "tests/test_intake_groups.py",
+    "tests/test_intake_integrity.py",
     "tests/test_intake_review.py",
     "tests/test_local_file_lock.py",
     "tests/test_loopback_proxy.py",
