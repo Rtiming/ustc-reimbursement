@@ -30,6 +30,12 @@ sh install.sh --data-dir "/absolute/path/reimbursement data" --profile-id projec
 
 On Windows, use `install.cmd` and a Windows absolute data path. Configuration starts with empty, unconfirmed rules. See [deployment](docs/en/deployment.md), [configuration](docs/en/configuration.md), and the [user guide](docs/en/user-guide.md).
 
+## Resume an existing claim
+
+- For a hold, use `services(query="挂单原因")`. Match the original processing note to the claim number and date.
+- For missing files on an approved claim, use `services(query="挂单补附件")` and check whether the installed version supports that action. Use `services(query="补附件")` for an unsubmitted draft.
+- After an interruption, keep the original request and job IDs. Follow the [user guide](docs/en/user-guide.md) to verify the outcome before continuing.
+
 ## Connect an AI agent
 
 Merge the generated `.local/client-configs/mcp.json` service into a compatible stdio MCP client. Preserve its other services. Clients with command execution can read [AGENTS.en.md](AGENTS.en.md) and use the same JSON contract:

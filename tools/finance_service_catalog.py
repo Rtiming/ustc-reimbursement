@@ -31,11 +31,20 @@ ACTION_TOPICS = {
     '改收款人或分配金额': ('改收款人','改打款人','改转卡','调整收款金额'),
     '改经费或费用科目': ('改科目','改经费','改分类','换经费'),
     '补付款凭证、订单或其他附件': ('补附件','传附件','补付款凭证','补支付凭证','补证明材料'),
+    '核对财务挂单与补件要求': ('挂单原因', '挂单原文', '挂单意见', '挂单备注', '挂单要求', '挂单补件', '退回原因', '财务反馈', '补件要求', '报销流转'),
+    '审批完成后补录附件': ('挂单补附件', '挂单补传', '附件补录', '补录附件', '缺少附件退回', '退回补附件'),
     '退回草稿或508节点修改': ('退回草稿','撤回草稿','撤回修改','508撤回','508退回','本人拒绝','508拒绝'),
 }
 
 def action_guides(query):
     titles = [title for title, aliases in ACTION_TOPICS.items() if any(word in query for word in aliases)]
+    # 审批完成后的附件补录和草稿的“补附件”是两个入口，避免短词误导。
+    draft = '补付款凭证、订单或其他附件'
+    approved = '审批完成后补录附件'
+    if draft in titles and (approved in titles or any(word in query for word in ('挂单', '审批完成', '已审批'))):
+        titles.remove(draft)
+        if approved not in titles:
+            titles.append(approved)
     if not titles:
         return []
     path = Path(__file__).resolve().parents[1] / 'docs' / '报销操作速查.md'

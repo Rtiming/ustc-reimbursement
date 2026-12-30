@@ -33,6 +33,29 @@ class FinanceServiceTests(unittest.TestCase):
                 self.assertFalse(result['browser_access'])
         self.assertEqual(route(None,query='撤销报销单')['next_action']['arguments'], {'topic':'actions'})
 
+    def test_feedback_and_approved_bill_do_not_route_to_draft_upload(self):
+        with patch('windows_bridge_setup.capabilities', side_effect=AssertionError('不得探测浏览器')):
+            for term, expected, forbidden in [
+                ('查挂单原因', 'domain=circulation', 'attachments-save'),
+                ('挂单补件', 'reference-bill-read', 'returned-open'),
+                ('退回补附件', 'pending-attachments-readback', 'invoice attachments-save'),
+                ('挂单补附件', 'pending-attachments-prepare', 'invoice attachments-save'),
+                ('挂单后怎么补附件', 'pending-attachments-prepare', 'invoice attachments-save'),
+                ('已审批的单补付款凭证', '先查本机工具声明', 'invoice attachments-save'),
+                ('补附件', 'invoice attachments-save', 'pending-attachments-save'),
+            ]:
+                with self.subTest(query=term):
+                    result = self.service.services(query=term)
+                    self.assertEqual(result['status'], 'action_guide')
+                    self.assertEqual(len(result['action_guides']), 1)
+                    body = result['action_guides'][0]['instructions']
+                    self.assertIn(expected, body)
+                    self.assertNotIn(forbidden, body)
+                    self.assertFalse(result['financial_action_started'])
+                    self.assertFalse(result['browser_access'])
+                    self.assertFalse(result['system_write'])
+        self.assertFalse(self.service.root.exists())
+
     def test_chinese_query_returns_concrete_case_selection_without_browser_probe(self):
         with patch('windows_bridge_setup.capabilities', side_effect=AssertionError('不得探测浏览器')):
             r = dispatch_request(self.service, {'method': 'services', 'params': {'query': '帮我查国内差旅的办理', 'purpose': 'prepare'}})

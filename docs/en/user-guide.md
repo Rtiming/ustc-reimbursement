@@ -36,6 +36,12 @@ The output order is people/proposed payments, material and expense details, then
 
 Electronic attachments are continuous A4 single-sided pages, one invoice or material page per sheet, with orientation selected per item. Physical originals are listed rather than printed as scans or blank placeholders. Additional headings/footers are off by default. See [materials and OCR](materials-and-ocr.md).
 
+## Existing claims and attachments
+
+Use the original claim and date to find a hold in the circulation history. The latest list entry can reflect a later action. Keep the exact note with the evidence for that round. Use `services(query="挂单原因")` for the read-only guide.
+
+For an approved claim returned for missing attachments, check the installed action list first. If it lacks `pending-attachments-prepare`, collect the evidence and refer the claim to its handler. The draft upload action applies only to drafts. See the [action reference in Chinese](../报销操作速查.md).
+
 ## Finance and registered batches
 
 Set up your own existing Edge, log in as yourself, and verify the intended account and document. Use [batch registration](batch-workflow.md) to bind reviewed per-document plans. A batch navigation case is separate from its actual finance documents.
