@@ -28,7 +28,7 @@ jobs:
       - name: Install audit tool in disposable CI environment
         run: python -m pip install pip-audit==2.10.1
       - name: Audit exact locked packages against current advisories
-        run: python -m pip_audit -r requirements-mcp.lock.txt -r requirements-materials.lock.txt -r requirements-ocr.lock.txt --no-deps --disable-pip --desc off -f json -o dependency-audit.json
+        run: python tools/audit_locked_dependencies.py
       - name: Dependency audit receipt
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

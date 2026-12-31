@@ -2,6 +2,16 @@
 
 [English](SECURITY.en.md) | [中文](SECURITY.md)
 
+## Temporary treatment of Pillow 13.0.0
+
+[GHSA-rr9w-vmjp-9cg9](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9) affects ImageMath. Image handling and OCR require Pillow. The project does not reference ImageMath directly. The pinned version remains affected.
+
+CI audits all three lockfiles and uploads the unfiltered report. A single finding for this advisory produces a warning only while no fix is available and application sources contain no ImageMath references. The source check cannot rule out calls in third-party code.
+
+The exception ends if the PyPI release changes, the audit lists a fix, another finding appears, verification is incomplete, or the time reaches 2027-01-08 00:00 UTC. When upgrading, refresh package and license metadata, remove the exception, rerun the unfiltered audit, and test installation, images and OCR on all three platforms. Existing installations require a separate update.
+
+## Reporting issues
+
 Use [private vulnerability reporting](https://github.com/Rtiming/ustc-reimbursement/security/advisories/new) for credential disclosure, unauthorized reads/writes, duplicate submission or private-data leakage. Do not post real invoices, identities, accounts, cookies, verification codes or complete runtime logs in public issues.
 
 Provide the version, OS, synthetic reproduction, expected/actual behavior and sanitized evidence. Do not repeat real approval, deletion or payment to demonstrate a defect. Revoke exposed credentials at their service before treating removal from Git as a remedy.
