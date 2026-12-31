@@ -197,7 +197,7 @@ def run(root=ROOT, *, channel='current', version=None, download=False, install=F
             raise ValueError('原规范库丢失，先恢复原资料；更新不创建空白替代库')
         config = target / '.local/update-deployment.json'
         atomic_json(config, {'schema': 'ustc-deployment-v1', **options})
-        command = ['cmd.exe', '/d', '/c', 'install.cmd'] if os.name == 'nt' else ['sh', str(target / 'install.sh')]
+        command = ['cmd.exe', '/d', '/c', r'.\install.cmd'] if os.name == 'nt' else ['sh', str(target / 'install.sh')]
         # cmd只消费固定相对参数；目标路径中的空格、&等字符留在cwd/JSON内，不拼入命令。
         config_argument = str(Path('.local') / 'update-deployment.json') if os.name == 'nt' else str(config)
         log = target / '.local/update-install.log'

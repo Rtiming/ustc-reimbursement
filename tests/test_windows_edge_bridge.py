@@ -166,7 +166,7 @@ class NativeProtocolTests(unittest.TestCase):
                 deadline = time.monotonic()+5
                 while not (root/'status.json').exists() and time.monotonic()<deadline:
                     time.sleep(.01)
-                epoch = json.loads((root/'status.json').read_text())['epoch']
+                epoch = bridge.read_status_snapshot(root)['epoch']
                 for number, packet_epoch, expiration, recorded in [(1, 'old-epoch', time.time()+10, False), (2, epoch, time.time()-1, False), (3, epoch, time.time()+10, True), (4, epoch, time.time()+10, False)]:
                     key = str(number)*32
                     if recorded:
@@ -187,7 +187,7 @@ class NativeProtocolTests(unittest.TestCase):
                 self.assertIsNone(edge_native_host.read_frame(frames))
                 self.assertFalse((root/'intents'/('1'*32+'.json')).exists())
                 self.assertFalse((root/'intents'/('2'*32+'.json')).exists())
-                self.assertIsNone(json.loads((root/'status.json').read_text()).get('active_request_id'))
+                self.assertIsNone(bridge.read_status_snapshot(root).get('active_request_id'))
             finally:
                 writer.close()
                 worker.join(timeout=5)

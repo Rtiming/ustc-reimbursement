@@ -1,4 +1,5 @@
 """Windows Edge Native Messaging适配器；只使用本机已授权扩展，不启动浏览器。"""
+import errno
 import hashlib
 import json
 import math
@@ -54,14 +55,28 @@ def atomic_private(path, value, *, exclusive=False):
             temporary.unlink()
 
 
+def read_status_snapshot(directory):
+    # Windows 原子替换期间 open 可能只带 errno=EACCES。仅重读状态，每次重新核权。
+    path = Path(directory) / 'status.json'
+    for attempt in range(5):
+        try:
+            if not is_private_path(path) or not is_private_path(directory):
+                raise BridgeUnavailable('Windows财务桥运行目录权限不符；未读取或派发浏览器动作')
+            return json.loads(path.read_text(encoding='utf-8'))
+        except PermissionError as error:
+            code = getattr(error, 'winerror', None)
+            busy = code in {5, 32, 33} or (code is None and error.errno == errno.EACCES)
+            if sys.platform != 'win32' or not busy or attempt == 4:
+                raise
+            time.sleep(.01)
+
+
 def status(*, state=None):
     directory = STATE if state is None else Path(state)
     path = directory / 'status.json'
     if not path.is_file():
         return {'ready': False, 'reason': 'extension_not_connected', 'system_write': False}
-    if not is_private_path(path) or not is_private_path(directory):
-        raise BridgeUnavailable('Windows财务桥运行目录权限不符；未读取或派发浏览器动作')
-    value = json.loads(path.read_text(encoding='utf-8'))
+    value = read_status_snapshot(directory)
     alive = process_alive(value.get('host_pid'))
     installed = json.loads((directory/'installation.json').read_text(encoding='utf-8'))
     identity = value.get('build_sha256') == installed.get('build_sha256') and value.get('extension_id') == installed.get('extension_id')

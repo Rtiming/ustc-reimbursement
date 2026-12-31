@@ -426,6 +426,21 @@ def staging(home):
             shutil.rmtree(folder, ignore_errors=True)
 
 
+def publish_readonly(stage: Path, dest: Path) -> None:
+    """只发布同卷临时副本，目标已存在时绝不替换。"""
+    stage.chmod(0o444)
+    if os.name == 'nt':
+        # Windows只读属性由所有硬链接共享，unlink临时名会失败。rename在这里拒绝覆盖。
+        try:
+            os.rename(stage, dest)
+        except OSError:
+            if stage.exists():
+                stage.chmod(0o600)
+            raise
+    else:
+        os.link(stage, dest)
+
+
 def snapshot_path(path):
     # Interrupted publication retains the old inode for every replaced file.
     snapshot = _reading.get()

@@ -11,8 +11,9 @@ $toolRoot = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $toolRoot
 & (Join-Path $PSScriptRoot 'bootstrap_boundary.ps1') -ToolRoot $toolRoot
 if ($args -contains '--help' -or $args -contains '-h') {
-    Write-Output '用法：install.cmd [--config 文件.json] [--data-dir 绝对目录] [--profile-id ID] [--title 名称] [--mode 场景] [--review-workspace 工作台绝对路径] [--with-ocr] [--check] [--plan]'
+    Write-Output '用法：install.cmd [--config 文件.json] [--data-dir 绝对目录] [--profile-id ID] [--title 名称] [--mode 场景] [--review-workspace 工作台绝对路径] [--with-ocr] [--local-shortcut] [--check] [--plan]'
     Write-Output '--plan只读预览，需已有Python3.11+或已安装环境；--check只检查现有安装，均不下载。'
+    Write-Output '--local-shortcut用于Windows新解压包试装。快捷方式保存在本包内，保留用户桌面。'
     exit 0
 }
 if ($args -contains '--check' -or $args -contains '--plan') {

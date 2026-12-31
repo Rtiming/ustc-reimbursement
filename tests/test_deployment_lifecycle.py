@@ -26,6 +26,17 @@ class DeploymentTests(unittest.TestCase):
             (self.root / name).write_text('example==1.0\n')
         self.manifest = {'version': '1.0.0', 'verification_mode': 'release_manifest', 'source_tree_sha256': 'a' * 64}
 
+    @unittest.skipIf(sys.version_info < (3, 11), "installer requires Python 3.11+")
+    def test_shortcut_plan_names_destination_and_stays_read_only(self):
+        with patch.object(installer, "verify_members", return_value=self.manifest), \
+                patch.object(installer.subprocess, "run") as run:
+            plan = installer.run(self.root, local_shortcut=True, plan_only=True)
+            ordinary = installer.run(self.root, plan_only=True)
+        self.assertEqual(plan["shortcut_destination"], "package" if os.name == "nt" else "not_windows")
+        self.assertEqual(ordinary["shortcut_destination"], "desktop" if os.name == "nt" else "not_windows")
+        self.assertFalse((self.root / ".local").exists())
+        run.assert_not_called()
+
     def test_synthetic_workspace_is_retained_on_success_and_failure_and_never_overwritten(self):
         folder = self.root / 'synthetic-work'
         with self.assertRaisesRegex(RuntimeError, 'original failure'):
