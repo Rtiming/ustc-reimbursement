@@ -12,7 +12,7 @@ import uuid
 import threading
 import struct
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
@@ -72,6 +72,38 @@ class AuthProtocolTests(unittest.TestCase):
             self.assertEqual(pending.packet,{})
             self.assertFalse(pending.dispatched)
             self.assertEqual(pending.expires_at,original_deadline)
+
+    def test_client_closed_before_accept_is_never_dispatched(self):
+        """先关连接再等下一位。断开或权限复核失败时必须停止。"""
+        for error, disconnected, private, accepts, checks in [
+            (232, True, True, 2, 1),
+            (232, True, False, 1, 1),
+            (232, False, True, 1, 0),
+            (5, True, True, 1, 0),
+        ]:
+            with self.subTest(error=error, disconnected=disconnected, private=private):
+                server = object.__new__(pipes.AuthPipeServer)
+                server.running = server.ready = True
+                server.api = Mock()
+                server.api.ConnectNamedPipe.return_value = False
+                server.api.DisconnectNamedPipe.return_value = disconnected
+                server.handle = object()
+                server.kernel = Mock()
+                server.descriptor = object()
+                server.callback = Mock()
+                server._read_private_acl = Mock(return_value=private)
+                # The second attempt stops on an unrelated error.
+                with patch.object(pipes.ctypes, 'get_last_error', side_effect=[error, 5], create=True), \
+                     patch.object(pipes, 'read_message') as read, patch.object(pipes, 'write_message') as write:
+                    server._serve()
+                self.assertEqual(server.api.ConnectNamedPipe.call_count, accepts)
+                self.assertEqual(server.api.DisconnectNamedPipe.call_count, int(error == 232))
+                self.assertEqual(server._read_private_acl.call_count, checks)
+                read.assert_not_called()
+                write.assert_not_called()
+                server.callback.assert_not_called()
+                server.api.CloseHandle.assert_called_once()
+                self.assertFalse(server.ready)
 
     @unittest.skipUnless(os.name=='nt','Windows原生管道')
     def test_real_pipe_acl_identity_and_memory_roundtrip(self):

@@ -7,7 +7,9 @@ import struct
 import threading
 import time
 
-MAX_FRAME=32768
+MAX_FRAME = 32768
+ERROR_NO_DATA = 232
+ERROR_PIPE_CONNECTED = 535
 
 
 class PipeError(RuntimeError):
@@ -123,40 +125,56 @@ class AuthPipeServer:
             raise PipeError('auth_pipe_acl_unverified')
         self.ready=True
 
-    def _serve(self):
-        while self.running:
-            handle=self.handle
-            connected=self.api.ConnectNamedPipe(handle,None) or ctypes.get_last_error()==535
-            if not connected: break
-            self.ready=False
-            packet=None
-            dispatched=False
+    def _exchange(self, handle):
+        """只处理当前已连接的请求。交付给回调后即使回信失败，也保留结果未知。"""
+        packet = None
+        dispatched = False
+        try:
+            packet = read_message(self.api, handle, time.monotonic() + 5)
+            dispatched = True
+            result = self.callback(packet)
+            write_message(self.api, handle, result)
+            self.api.FlushFileBuffers(handle)
+        except Exception:
             try:
-                if not self.running: break
-                packet=read_message(self.api,handle,time.monotonic()+5)
-                dispatched=True
-                result=self.callback(packet)
-                write_message(self.api,handle,result)
+                write_message(self.api, handle, {
+                    'ok': False,
+                    'state': 'auth_result_unknown' if dispatched else 'auth_transport_failed',
+                    'login_submitted': None if dispatched else False,
+                })
                 self.api.FlushFileBuffers(handle)
             except Exception:
-                try:
-                    write_message(self.api,handle,{'ok':False,'state':'auth_result_unknown' if dispatched else 'auth_transport_failed',
-                                                  'login_submitted':None if dispatched else False})
-                    self.api.FlushFileBuffers(handle)
-                except Exception: pass
-            finally:
-                if isinstance(packet,dict): packet.clear()
-                self.api.DisconnectNamedPipe(handle)
-            if not self.running: break
-            # Keep the verified instance alive between clients; recreating its name races the next connection.
-            # https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-connectnamedpipe
-            self.private_acl = self._read_private_acl()
-            if not self.private_acl: break
-            self.ready = True
-        self.ready=False
-        if self.handle:
-            self.api.CloseHandle(self.handle);self.handle=None
-        self.kernel.LocalFree(self.descriptor)
+                pass
+        finally:
+            if isinstance(packet, dict):
+                packet.clear()
+
+    def _serve(self):
+        try:
+            while self.running:
+                handle = self.handle
+                connected = self.api.ConnectNamedPipe(handle, None)
+                error = 0 if connected else ctypes.get_last_error()
+                if not connected and error not in (ERROR_PIPE_CONNECTED, ERROR_NO_DATA):
+                    break
+                self.ready = False
+                # 客户端可能在监听线程接手前已经断开。此时只清理连接，不读写、不派发。
+                # https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-connectnamedpipe
+                if self.running and error != ERROR_NO_DATA:
+                    self._exchange(handle)
+                if not self.api.DisconnectNamedPipe(handle) or not self.running:
+                    break
+                # 继续使用同一实例，每次重新监听前核对访问权限。
+                self.private_acl = self._read_private_acl()
+                if not self.private_acl:
+                    break
+                self.ready = True
+        finally:
+            self.ready = False
+            if self.handle:
+                self.api.CloseHandle(self.handle)
+                self.handle = None
+            self.kernel.LocalFree(self.descriptor)
 
     def close(self):
         self.running=False
