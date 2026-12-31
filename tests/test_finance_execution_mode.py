@@ -6,6 +6,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
+# Import before mocking the backend so later tests never inherit a cached mock.
+import finance_session
 from finance_execution_mode import prepare_focus, validate_mode, restore, inherit_batch_mode, preflight_ready
 
 class ExecutionModeTests(unittest.TestCase):
@@ -36,7 +38,11 @@ class ExecutionModeTests(unittest.TestCase):
             original={'frontmost_bundle_id':'com.openai.codex','windows':[{'window_id':'9','active_tab_id':'124'}],
                       'tabs':[{'tab_id':'123','window_id':'9','path':'https://cwzh.ustc.edu.cn/YBX/main.jsp'}]}
             active={**original,'frontmost_bundle_id':'com.microsoft.edgemac','windows':[{'window_id':'9','active_tab_id':'123'}]}
-            with patch('finance_backend.transport_identity',return_value={'backend':'edge_applescript'}),patch('finance_session.native_inventory',side_effect=[original,active]),patch('edge_read_probe.activate_tab')as activate:
+            with (
+                patch('finance_backend.transport_identity', return_value={'backend': 'edge_applescript'}),
+                patch.object(finance_session, 'native_inventory', side_effect=[original, active]),
+                patch('edge_read_probe.activate_tab') as activate,
+            ):
                 first=prepare_focus(request,case,folder);second=prepare_focus(request,case,folder)
             activate.assert_called_once_with('123',foreground=True)
             self.assertEqual(second['state'],'already_active')
@@ -45,10 +51,18 @@ class ExecutionModeTests(unittest.TestCase):
                 self.assertIsNone(prepare_focus({**request,'operation':'record_result'},case,folder))
                 self.assertIsNone(prepare_focus({**request,'operation':'stage'},case,folder))
             foreign={**original,'tabs':[{'tab_id':'123','path':'https://unrelated.invalid/'}]}
-            with patch('finance_backend.transport_identity',return_value={'backend':'edge_applescript'}),patch('finance_session.native_inventory',return_value=foreign),patch('edge_read_probe.activate_tab')as activate:
+            with (
+                patch('finance_backend.transport_identity', return_value={'backend': 'edge_applescript'}),
+                patch.object(finance_session, 'native_inventory', return_value=foreign),
+                patch('edge_read_probe.activate_tab') as activate,
+            ):
                 with self.assertRaises(ValueError):prepare_focus(request,case,folder)
                 activate.assert_not_called()
-            with patch('finance_session.native_inventory',return_value=active),patch('finance_session.restore_active',return_value=[{'state':'restored'}]),patch('finance_session.restore_foreground',return_value={'state':'user_foreground_preserved'}):
+            with (
+                patch.object(finance_session, 'native_inventory', return_value=active),
+                patch.object(finance_session, 'restore_active', return_value=[{'state': 'restored'}]),
+                patch.object(finance_session, 'restore_foreground', return_value={'state': 'user_foreground_preserved'}),
+            ):
                 self.assertTrue(restore(case,root)['ok'])
                 self.assertEqual(restore(case,root)['state'],'already_restored')
 
@@ -59,7 +73,11 @@ class ExecutionModeTests(unittest.TestCase):
             case=root/'case.json';case.write_text(json.dumps({'case_id':'test_case','material_context':{'execution_mode':mode}}))
             inventory={'frontmost_bundle_id':'com.microsoft.edgemac','windows':[{'window_id':'9','active_tab_id':'123'}],'tabs':[{'tab_id':'123','path':'https://cwzh.ustc.edu.cn/YBX/main.jsp'}]}
             request={'case_id':'test_case','operation':'access','execute':True,'parameters':{'tab_id':'123','expected_userid':'TEST01','action':'remuneration-entry'}}
-            with patch('finance_backend.transport_identity',return_value={'backend':'edge_applescript'}),patch('finance_session.native_inventory',return_value=inventory),patch('finance_session.check_page',return_value={'state':'native_backend_unavailable'}):
+            with (
+                patch('finance_backend.transport_identity', return_value={'backend': 'edge_applescript'}),
+                patch.object(finance_session, 'native_inventory', return_value=inventory),
+                patch.object(finance_session, 'check_page', return_value={'state': 'native_backend_unavailable'}),
+            ):
                 with self.assertRaisesRegex(ValueError,'尚未派发'):prepare_focus(request,case,folder)
 
     def test_batch_inherits_only_listed_children_and_preserves_explicit_choice(self):
