@@ -2,6 +2,16 @@
 
 [中文](SECURITY.md) | [English](SECURITY.en.md)
 
+## Pillow 13.0.0 临时处置
+
+[上游公告 GHSA-rr9w-vmjp-9cg9](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9)涉及 ImageMath。图片处理和 OCR 需要 Pillow。项目代码没有直接引用该模块，锁定版本仍受公告影响。
+
+CI 仍审计三份完整锁文件并上传原始报告。只在唯一发现为这条公告、没有可用修复且应用源码未引用 ImageMath 时显示警告。此检查不能证明所有第三方代码都不会调用该模块。
+
+PyPI 最新版本变化、审计列出修复、发现其他问题、校验不完整或到达 2027-01-08 00:00 UTC 时，临时例外失效。升级时同步依赖清单和许可记录，移除例外，复跑原始审计与三系统安装、图片处理和 OCR 测试。已有安装需另行更新。
+
+## 报告问题
+
 支持范围为最新公开预发行版；财务网站变化、部署方式和第三方依赖可能影响行为。不要把未经验收的适配器用于真实写入。
 
 涉及凭据泄漏、越权读取、重复提交或私人材料外发的问题，请使用仓库的[私密漏洞报告](https://github.com/Rtiming/ustc-reimbursement/security/advisories/new)。不要在公开Issue上传真实票据、身份证明、账号、Cookie、验证码或完整运行日志。
