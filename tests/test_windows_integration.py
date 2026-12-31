@@ -44,6 +44,46 @@ class WindowsIntegrationTests(unittest.TestCase):
             self.assertEqual(json.loads(target.read_text()), {'owner': 'bridge'})
             self.assertEqual(len(observed), 2)
 
+    def test_status_reader_rechecks_permissions_without_redispatch(self):
+        denied = PermissionError(13, 'synthetic busy')
+        with patch.object(bridge.sys, 'platform', 'win32'), \
+                patch.object(bridge, 'is_private_path', return_value=True) as private, \
+                patch.object(Path, 'read_text', side_effect=[denied, '{"number":2}']) as read, \
+                patch.object(bridge.time, 'sleep') as wait, patch.object(bridge, 'atomic_private') as write:
+            self.assertEqual(bridge.read_status_snapshot(Path('fixture')), {'number': 2})
+            self.assertEqual(private.call_count, 4)
+            self.assertEqual(read.call_count, 2)
+            wait.assert_called_once_with(.01)
+            write.assert_not_called()
+
+    def test_status_change_to_nonprivate_aborts_before_second_read(self):
+        with patch.object(bridge.sys, 'platform', 'win32'), \
+                patch.object(bridge, 'is_private_path', side_effect=[True, True, False]), \
+                patch.object(Path, 'read_text', side_effect=PermissionError(13, 'busy')) as read, \
+                patch.object(bridge.time, 'sleep') as wait:
+            with self.assertRaises(bridge.BridgeUnavailable):
+                bridge.read_status_snapshot(Path('fixture'))
+            self.assertEqual(read.call_count, 1)
+            wait.assert_called_once_with(.01)
+
+    def test_status_reader_has_bounded_windows_only_retries(self):
+        busy = PermissionError('sharing')
+        busy.winerror = 32
+        other = PermissionError(13, 'not sharing')
+        other.winerror = 123
+        for platform, error, calls in [('win32', busy, 5), ('win32', other, 1),
+                                       ('linux', PermissionError(13, 'denied'), 1),
+                                       ('win32', FileNotFoundError(), 1),
+                                       ('win32', json.JSONDecodeError('corrupt', '', 0), 1)]:
+            with self.subTest(platform=platform, error=error), patch.object(bridge.sys, 'platform', platform), \
+                    patch.object(bridge, 'is_private_path', return_value=True), \
+                    patch.object(Path, 'read_text', side_effect=error) as read, \
+                    patch.object(bridge.time, 'sleep') as wait:
+                with self.assertRaises(type(error)):
+                    bridge.read_status_snapshot(Path('fixture'))
+                self.assertEqual(read.call_count, calls)
+                self.assertEqual(wait.call_count, calls - 1)
+
     def test_shared_windows_status_file_retries_only_frozen_replacement(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'status.json'

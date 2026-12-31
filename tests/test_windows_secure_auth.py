@@ -126,7 +126,7 @@ class AuthProtocolTests(unittest.TestCase):
                 edge_native_host.write_frame(writer,{'type':'hello','protocol':1,'extension_id':'fixture','build_sha256':'build','synthetic_profile':False})
                 deadline=time.monotonic()+5
                 while not (root/'status.json').exists() and time.monotonic()<deadline:time.sleep(.01)
-                health=json.loads((root/'status.json').read_text());self.assertIn('auth_pipe_name',health)
+                health=bridge.read_status_snapshot(root);self.assertIn('auth_pipe_name',health)
                 ordinary={'schema':'ustc-native-edge-v1','id':'b'*32,'epoch':health['epoch'],'operation':'inventory','arguments':{},'expires_at':time.time()+10}
                 bridge.atomic_private(root/'requests'/('b'*32+'.json'),ordinary)
                 deadline=time.monotonic()+5
@@ -138,7 +138,7 @@ class AuthProtocolTests(unittest.TestCase):
                 first_length=len(destination.getvalue())
                 edge_native_host.write_frame(writer,{'id':first['id'],'ok':True,'result':{'fixture':True}})
                 deadline=time.monotonic()+5
-                while json.loads((root/'status.json').read_text()).get('active_request_id') and time.monotonic()<deadline:time.sleep(.01)
+                while bridge.read_status_snapshot(root).get('active_request_id') and time.monotonic()<deadline:time.sleep(.01)
                 time.sleep(.05)
                 self.assertEqual(len(destination.getvalue()),first_length,'busy auth must not be queued for later dispatch')
                 returned=[]

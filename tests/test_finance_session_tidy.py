@@ -311,6 +311,10 @@ class TabBindingTests(unittest.TestCase):
         self.assertTrue(uses_browser_tab({'operation': 'invoice', 'parameters': {'action': 'nonvat-inspect', 'tab_id': '7'}}))
         self.assertFalse(uses_browser_tab({'operation': 'invoice', 'parameters': {'action': 'scan'}}))
         self.assertFalse(uses_browser_tab({'operation': 'record_result', 'parameters': {'tab_id': '7'}}))
+        export = {'operation': 'pdf_export', 'parameters': {'tab_id': '7'}}
+        self.assertFalse(uses_browser_tab({**export, 'execute': False}))
+        self.assertTrue(uses_browser_tab({**export, 'execute': True}))
+        self.assertTrue(uses_browser_tab(export))
 
     def test_recovery_binds_existing_tab_without_tidy(self):
         from finance_session_tidy import bind_supplied_tab

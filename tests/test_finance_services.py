@@ -33,6 +33,53 @@ class FinanceServiceTests(unittest.TestCase):
                 self.assertFalse(result['browser_access'])
         self.assertEqual(route(None,query='撤销报销单')['next_action']['arguments'], {'topic':'actions'})
 
+    def test_feedback_and_approved_bill_do_not_route_to_draft_upload(self):
+        with patch('windows_bridge_setup.capabilities', side_effect=AssertionError('不得探测浏览器')):
+            for term, expected, forbidden in [
+                ('查挂单原因', 'domain=circulation', 'attachments-save'),
+                ('挂单补件', 'reference-bill-read', 'returned-open'),
+                ('退回补附件', 'pending-attachments-readback', 'invoice attachments-save'),
+                ('挂单补附件', 'pending-attachments-prepare', 'invoice attachments-save'),
+                ('挂单后怎么补附件', 'pending-attachments-prepare', 'invoice attachments-save'),
+                ('已审批的单补付款凭证', '先查本机工具声明', 'invoice attachments-save'),
+                ('补附件', 'invoice attachments-save', 'pending-attachments-save'),
+            ]:
+                with self.subTest(query=term):
+                    result = self.service.services(query=term)
+                    self.assertEqual(result['status'], 'action_guide')
+                    self.assertEqual(len(result['action_guides']), 1)
+                    body = result['action_guides'][0]['instructions']
+                    if term == '补附件':
+                        self.assertTrue(body.startswith('- **先核状态**'))
+                        self.assertIn('审批完成后补录附件', body)
+                    self.assertIn(expected, body)
+                    self.assertNotIn(forbidden, body)
+                    self.assertFalse(result['financial_action_started'])
+                    self.assertFalse(result['browser_access'])
+                    self.assertFalse(result['system_write'])
+        self.assertFalse(self.service.root.exists())
+
+    def test_action_headings_and_mixed_queries_match_the_quick_reference(self):
+        from finance_service_catalog import ACTION_TOPICS
+
+        text = (ROOT / 'docs' / '报销操作速查.md').read_text(encoding='utf-8')
+        headings = [line[3:] for line in text.splitlines() if line.startswith('## ')]
+        for title in ACTION_TOPICS:
+            self.assertEqual(headings.count(title), 1, title)
+        result = self.service.services(query='改摘要、挂单原因、已审批补付款凭证')
+        self.assertEqual([card['title'] for card in result['action_guides']], [
+            '改摘要或报销袋名称', '核对财务挂单与补件要求', '审批完成后补录附件',
+        ])
+
+    def test_ambiguous_query_keeps_the_case_and_purpose_without_loading_it(self):
+        context = {'case_id': 'synthetic_services', 'purpose': 'resume'}
+        with patch.object(self.service, 'resolve', side_effect=AssertionError('候选阶段不读取案件')):
+            result = self.service.services(query='差旅', **context)
+        self.assertEqual(result['status'], 'needs_selection')
+        self.assertEqual(result['next_action']['arguments'], context)
+        for row in result['matches']:
+            self.assertEqual(row['select_action']['arguments'], dict(context, service_id=row['id']))
+
     def test_chinese_query_returns_concrete_case_selection_without_browser_probe(self):
         with patch('windows_bridge_setup.capabilities', side_effect=AssertionError('不得探测浏览器')):
             r = dispatch_request(self.service, {'method': 'services', 'params': {'query': '帮我查国内差旅的办理', 'purpose': 'prepare'}})
@@ -85,6 +132,8 @@ class FinanceServiceTests(unittest.TestCase):
         self.assertFalse(self.service.jobs.exists())
         r = self.service.services(case_id='synthetic_services', purpose='resume')
         self.assertEqual(r['status'], 'ready_for_overview')
+        self.assertEqual(r['matches'], [])
+        self.assertEqual(r['next_action']['arguments'], {'case_id': 'synthetic_services'})
 
     def test_overview_returns_replacement_order_and_preserves_old_receipt(self):
         case_id = 'synthetic_services'
@@ -99,6 +148,10 @@ class FinanceServiceTests(unittest.TestCase):
             receipt.write_text(json.dumps(record), encoding='utf-8')
         overview = self.service.overview(case_id)
         self.assertEqual(overview['legacy_submitted_orders'], [new_order])
+        route = self.service.services(query='不等候', case_id=case_id)
+        self.assertTrue(route['orders_are_cached'])
+        self.assertEqual(route['submitted_orders'], [new_order])
+        self.assertEqual(route['next_action']['tool'], 'reimbursement_overview')
         self.assertEqual(json.loads((receipts / '100000001.json').read_bytes()), old_order)
 
     def test_case_and_query_validation_rejects_bad_input_without_creating_anything(self):

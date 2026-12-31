@@ -49,8 +49,7 @@ def launch_lock(record):
     with record.with_suffix('.lock').open('a+b') as stream:
         if os.name == 'nt':
             import msvcrt
-            stream.seek(0,2)
-            if stream.tell()==0:stream.write(b'0');stream.flush()
+            # Windows区间锁可覆盖EOF之外，避免两个首次打开者抢写初始化字节。
             stream.seek(0)
             msvcrt.locking(stream.fileno(),msvcrt.LK_LOCK,1)
         else:

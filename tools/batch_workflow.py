@@ -9,12 +9,18 @@ import json
 import re
 import subprocess
 import time
+import uuid
 from decimal import Decimal
 from pathlib import Path
 
 from assistant_api import atomic_json, read_json, APIError
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _read_id():
+    # Windows上连续取时可能相同。仅独立只读回执使用新标识，写操作及恢复沿用原请求。
+    return uuid.uuid4().hex
 
 
 def _body(value):
@@ -305,7 +311,7 @@ class DraftBatch:
         _, paths = self.service.resolve(case)
         form = read_json(paths['form'])
         for attempt in range(4):
-            result = self.request(case, label + '-rb-' + str(time.time_ns()), operation='read_system', parameters={'mode':'readback','tab_id':self.tab})
+            result = self.request(case, label + '-rb-' + _read_id(), operation='read_system', parameters={'mode':'readback','tab_id':self.tab})
             data, art = self.artifact(case, result)
             frames = [f for f in data.get('frames', []) if f.get('id') == 'iframepage_print' and '报销单号：' + form['serial'] in f.get('visibleText', '')]
             if data.get('serial') != form['serial'] or data.get('identity', {}).get('userid') != self.userid or data.get('visibleDialogs'):
@@ -379,7 +385,7 @@ class DraftBatch:
             _,paths=self.service.resolve(case)
             form=read_json(paths['form'])
             own_reader=stage=='categories'or stage in {'funding','expenses'}and form.get('budget_allocation_mode')=='system_default_single_funding'
-            receipt = self.request(case, stage + '-http-rb-' + str(time.time_ns()), method='business',
+            receipt = self.request(case, stage + '-http-rb-' + _read_id(), method='business',
                 action=stage+'-prepare'if own_reader else'bill-read',**({}if own_reader else{'domain':READ_DOMAINS[stage]}),tab_id=self.tab,expected_userid=self.userid)
             _, art = self.artifact(case, receipt)
             self.ack(case, receipt, art, '固定HTTP保存后独立回读；全部原字段及目标字段由原写入合同逐项核对。')
@@ -512,7 +518,7 @@ class DraftBatch:
                 and (explanations.get('general') or any(x.get('text') for x in explanations.get('card_notes', [])))):
             raise APIError('batch_verify_explanations', '本案有须核对的已保存说明；只读预览未含该证据，保留原完成记录')
 
-        receipt = self.request(case, 'verify-existing-' + str(time.time_ns()), operation='read_system',
+        receipt = self.request(case, 'verify-existing-' + _read_id(), operation='read_system',
                                parameters={'mode':'open-draft', 'serial':form['serial'],
                                            'expected_userid':self.userid, 'tab_id':self.tab})
         if receipt.get('status') != 'completed' or receipt.get('exit_code') != 0:
@@ -748,7 +754,7 @@ def run_batch(service, *, scenario, batch_index, phase='status', sequences=None,
         runner = DraftBatch(service, path, scenario, tab_id, expected_userid)
         if pending.get('verification',{}).get('schema') == 'ustc-native-stage-v1':
             from finance_native_stage import READ_DOMAINS
-            receipt = runner.request(case, 'recover-http-' + str(time.time_ns()), method='business',
+            receipt = runner.request(case, 'recover-http-' + _read_id(), method='business',
                 action='bill-read',domain=READ_DOMAINS[stage],tab_id=tab_id,expected_userid=expected_userid)
             _, art = runner.artifact(case, receipt)
             runner.ack(case,receipt,art,'恢复原意图：完整独立HTTP回读核对全部目标和未改字段；未重放保存。')

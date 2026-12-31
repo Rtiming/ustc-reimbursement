@@ -647,7 +647,9 @@ TAB_OPERATIONS = frozenset({'business', 'read_system', 'stage', 'invoice', 'invo
 
 
 def uses_browser_tab(request):
-    """带明确tab_id的财务动作都在浏览器标签上执行，包括只读检查。"""
+    """只在本地校验计划的PDF预览无需访问标签。其他带tab_id的财务读取也须核验。"""
+    if request['operation'] == 'pdf_export' and request.get('execute') is False:
+        return False
     return request['operation'] in TAB_OPERATIONS and bool(request['parameters'].get('tab_id'))
 
 

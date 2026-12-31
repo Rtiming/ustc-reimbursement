@@ -48,10 +48,11 @@ def main():
     package = extracted / 'ustc-reimbursement'
     env = {**os.environ, 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8'}
     python = package / '.local/mcp-venv' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
-    install = (['cmd.exe', '/d', '/c', 'install.cmd']
+    install = (['cmd.exe', '/d', '/c', r'.\install.cmd']
                if os.name == 'nt' else ['sh', str(package / 'install.sh')])
-    update = (['cmd.exe', '/d', '/c', 'update.cmd']
+    update = (['cmd.exe', '/d', '/c', r'.\update.cmd']
               if os.name == 'nt' else ['sh', str(package / 'update.sh')])
+    shortcut = ['--local-shortcut'] if os.name == 'nt' else []
     deployment = reports / 'deployment.json'
     deployment.write_text(json.dumps({'schema': 'ustc-deployment-v1',
         'data_dir': str(package / '材料 with spaces'), 'profile_id': 'deployment_ci',
@@ -64,9 +65,9 @@ def main():
                      for path in sorted((package / 'tests').glob('test_*'))
                      if path.suffix in {'.cjs', '.mjs'}]
         commands = [
-            ('deployment-plan', [sys.executable, '-B', '-X', 'utf8', '-I', 'tools/portable_install.py', '--config', str(deployment), '--plan']),
-            ('install-ocr', install + ['--config', str(deployment)]),
-            ('offline-check', install + ['--config', str(deployment), '--check']),
+            ('deployment-plan', [sys.executable, '-B', '-X', 'utf8', '-I', 'tools/portable_install.py', '--config', str(deployment), '--plan', *shortcut]),
+            ('install-ocr', install + ['--config', str(deployment), *shortcut]),
+            ('offline-check', install + ['--config', str(deployment), '--check', *shortcut]),
             ('update-launcher', update + ['--help']),
             ('regression', [str(python), 'tools/parallel_tests.py', 'python', '--start-dir', 'tests', '--pattern', 'test_*.py']),
             # 每个已打包原生合同在三系统并行执行，不能只抽查桥和打印。
@@ -85,6 +86,13 @@ def main():
             if process.returncode:
                 print((reports / (name + '.log')).read_text(encoding='utf-8')[-16000:])
                 return 1
+            if name in ('install-ocr', 'offline-check') and os.name == 'nt':
+                folder = package.resolve() / '.local/client-configs'
+                record = json.loads((folder / 'desktop-shortcut.json').read_text(encoding='utf-8'))
+                link = Path(record['path'])
+                if link.resolve().parent != folder or not link.is_file() or link.suffix.lower() != '.lnk':
+                    raise ValueError('演练未在当前包内核实快捷方式')
+                result['shortcut_isolated'] = True
             if name == 'install-ocr':
                 verified_smoke = _verify_install_ocr_smoke(package)
                 shutil.copy2(verified_smoke, reports / 'smoke.json')

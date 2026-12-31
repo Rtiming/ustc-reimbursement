@@ -243,6 +243,7 @@ def run(
     review_workspaces=None,
     with_ocr=False,
     plan_only=False,
+    local_shortcut=False,
 ):
     root = Path(root).resolve()
     if not (root / 'data/distribution.json').is_file():
@@ -252,6 +253,10 @@ def run(
     manifest = verify_members(root)
     config = installation_config(root, data_dir, profile_id, title, mode, review_workspaces)
     plan = deployment_plan(root, manifest, config, check_only=check_only, with_ocr=with_ocr)
+    from desktop_entry import shortcut_destination
+    plan['shortcut_destination'] = shortcut_destination(root, local_shortcut=local_shortcut)
+    if not check_only and plan['shortcut_destination'] != 'not_windows':
+        plan['planned_local_changes'].append('workbench_shortcut')
     if plan_only:
         return plan
     local = root / '.local'
@@ -323,7 +328,7 @@ def run(
                 report['entrypoints'] = {name: str(root/'.local/client-configs'/name) for name in
                     ('打开报销工作台.command', '打开报销工作台.cmd', '打开反馈台.command', '打开反馈台.cmd', '启动DSH助手.command', '启动DSH助手.cmd', 'mcp.json', 'mcp-compact.json', 'dsh.patch.yml')}
                 from desktop_entry import install as desktop_entry
-                shortcut=desktop_entry(root,check_only=check_only)
+                shortcut=desktop_entry(root,check_only=check_only,local_shortcut=local_shortcut)
                 report['required'].append({'name':'固定桌面入口','ok':shortcut['ok'],'details':shortcut})
                 if shortcut.get('path'):report['entrypoints']['桌面报销工作台']=shortcut['path']
             if source_identity(verify_members(root)) != report['source']:
@@ -361,6 +366,8 @@ def main(argv=None):
     parser.add_argument('--data-dir', type=Path)
     parser.add_argument('--config', type=Path, help='固定字段的部署JSON；与命令行冲突时拒绝')
     parser.add_argument('--plan', action='store_true', help='仅输出部署计划，不联网、不创建目录')
+    parser.add_argument('--local-shortcut', action='store_true',
+                        help='Windows新解压包试装时在包内创建快捷方式，保留当前桌面')
     parser.add_argument('--profile-id')
     parser.add_argument('--title')
     parser.add_argument('--mode', choices=CASE_PROFILES)
@@ -375,6 +382,7 @@ def main(argv=None):
         result = run(
             check_only=args.check,
             plan_only=args.plan,
+            local_shortcut=args.local_shortcut,
             **options,
         )
     except (ValueError, OSError, KeyError, RuntimeError) as error:

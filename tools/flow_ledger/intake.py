@@ -13,10 +13,11 @@ import os
 import re
 import shlex
 import subprocess
+import tempfile
 import zipfile
 from pathlib import Path
 
-from .store import FlowError, now, sha256_file, write_json
+from .store import FlowError, now, publish_readonly, safe_child_path, sha256_file, write_json
 from .unlock import member_name
 
 DEFAULT_KEYWORDS = ['交易流水', '交易明细', '历史明细', '账单', '对账单', '流水证明', '流水明细']
@@ -63,7 +64,17 @@ def mail_list(config: dict, since: str, keywords: list[str] | None = None) -> li
 def _manifest(batch: Path) -> dict:
     path = batch / '清单.json'
     if path.is_file():
-        return json.loads(path.read_text(encoding='utf-8'))
+        manifest = json.loads(path.read_text(encoding='utf-8'))
+        for entry in manifest['files']:
+            # 兼容从旧版Windows同步过来的相对路径，在明确写清单时才更新文件。
+            rel = entry['file']
+            if '\\' in rel and (os.name == 'nt' or not (batch / rel).is_file()):
+                rel = rel.replace('\\', '/')
+            original = batch / rel
+            if not original.resolve().is_relative_to(batch.resolve()) or original.is_symlink():
+                raise FlowError('清单原件须位于本批次目录内')
+            entry['file'] = rel
+        return manifest
     return {'schema': 'flow-intake-batch.v1', 'batch': batch.name, 'created_at': now(), 'files': [], 'pending': []}
 
 
@@ -91,7 +102,11 @@ def mail_fetch(config: dict, batch: Path, items: list[dict], apply: bool = False
     arc = _archive(config)
     manifest = _manifest(batch)
     have = {f['sha256'] for f in manifest['files']}
-    plan = [i for i in items if i['sha256'] not in have]
+    plan = []
+    for item in items:
+        if item['sha256'] not in have:
+            plan.append(item)
+            have.add(item['sha256'])
     result = {'batch': str(batch), 'found': len(items), 'new': len(plan), 'skipped_existing': len(items) - len(plan),
               'files': [], 'applied': False}
     if not apply:
@@ -102,24 +117,31 @@ def mail_fetch(config: dict, batch: Path, items: list[dict], apply: bool = False
     folder.mkdir(parents=True, exist_ok=True)
     for item in plan:
         ext = Path(item['storage_path']).suffix or '.bin'
-        target = folder / f'{_safe(item["subject"])}_{item["sha256"][:8]}{ext}'
+        name = f'{_safe(item["subject"])}_{item["sha256"][:8]}{ext}'
+        target = safe_child_path(folder, name, label='邮件附件')
         if not target.exists():
-            proc = subprocess.run(['scp', '-q', '-o', 'BatchMode=yes', f'{arc["host"]}:{arc["root"]}/{item["storage_path"]}',
-                                   str(target)], capture_output=True, text=True, timeout=120)
-            if proc.returncode != 0:
-                raise FlowError(f'取不回{item["subject"]}：{proc.stderr.strip()[:120]}')
-        if sha256_file(target) != item['sha256']:
-            target.unlink()
-            raise FlowError(f'{target.name}的SHA对不上，已删掉这份，原件仍在归档节点')
+            # 暂存文件不用原扩展名，传输中断时不能被整批导入识别为账单。
+            with tempfile.TemporaryDirectory(dir=folder) as tmp:
+                stage = Path(tmp) / 'payload.part'
+                proc = subprocess.run(['scp', '-q', '-o', 'BatchMode=yes', f'{arc["host"]}:{arc["root"]}/{item["storage_path"]}',
+                                       str(stage)], capture_output=True, text=True, timeout=120)
+                if proc.returncode != 0:
+                    raise FlowError(f'取不回{item["subject"]}：{proc.stderr.strip()[:120]}')
+                if not stage.is_file() or sha256_file(stage) != item['sha256']:
+                    raise FlowError(f'{target.name}的临时副本摘要不符，未存入批次')
+                publish_readonly(stage, target)
+        if not target.is_file() or sha256_file(target) != item['sha256']:
+            raise FlowError(f'{target.name}已有同名文件且摘要不符，保留现场，请核对原件')
         os.chmod(target, 0o444)
-        entry = {'file': str(target.relative_to(batch)), 'sha256': item['sha256'], 'bytes': item['size'],
+        entry = {'file': target.relative_to(batch).as_posix(), 'sha256': item['sha256'], 'bytes': item['size'],
                  'sender': item['sender'], 'sent_at_utc': item['sent_at'], 'subject': item['subject'],
                  'archive_observation': item['observation_id'],
                  'archive_copy': f'{arc["host"]}:{arc["root"]}/{item["storage_path"]}', 'members': _members(target),
                  'status': '已存原件'}
         manifest['files'].append(entry)
         result['files'].append(entry)
-    write_json(batch / '清单.json', manifest)
+        # 下一份附件中断时，成功项仍有来源回执，可按摘要接续。
+        write_json(batch / '清单.json', manifest)
     result['applied'] = True
     return result
 
@@ -133,7 +155,7 @@ def register(batch: Path, files: list[Path], via: str) -> dict:
         if not path.is_file():
             raise FlowError(f'文件不存在：{path}')
         try:
-            rel = str(path.resolve().relative_to(batch.resolve()))
+            rel = path.resolve().relative_to(batch.resolve()).as_posix()
         except ValueError as exc:
             raise FlowError(f'{path}不在批次目录{batch}里；先放进批次再登记') from exc
         sha = sha256_file(path)
@@ -154,6 +176,10 @@ IMPORTABLE = {'.csv', '.xlsx', '.xlsm', '.pdf', '.json'}
 
 def batch_files(batch: Path) -> list[Path]:
     """批次里可导入的账单与平台订单：解压出来的、手机拉回的、邮件里本身没加密的。跳过清单.json、媒体拉取回执、截图、压缩包。"""
+    for entry in _manifest(batch)['files']:
+        original = batch / entry['file']
+        if not original.is_file() or sha256_file(original) != entry['sha256']:
+            raise FlowError(f'已登记原件缺失或摘要变化，批次未导入：{entry["file"]}')
     out = []
     for path in sorted(batch.rglob('*')):
         if (path.is_file() and path.suffix.lower() in IMPORTABLE
@@ -170,14 +196,16 @@ def status(batch: Path, imported_sha: set[str], *, write: bool = False) -> dict:
     pending = []
     for entry in manifest['files']:
         path = batch / entry['file']
-        if not path.is_file():
-            entry['status'] = '原件不见了'
+        if not path.is_file() or sha256_file(path) != entry['sha256']:
+            entry['status'] = '原件不见了' if not path.is_file() else '原件摘要变化'
+            entry.pop('imported', None)
+            entry.pop('unlocked', None)
             pending.append(entry['file'])
             continue
         if path.suffix.lower() == '.zip':
             out_dir = batch / '解压' / path.stem
             files = sorted(f for f in out_dir.glob('*') if f.is_file()) if out_dir.is_dir() else []
-            entry['unlocked'] = [{'file': str(f.relative_to(batch)), 'sha256': sha256_file(f),
+            entry['unlocked'] = [{'file': f.relative_to(batch).as_posix(), 'sha256': sha256_file(f),
                                   'imported': sha256_file(f) in imported_sha} for f in files]
             entry['status'] = '已解压' if files else '加密原件已存，待解压码'
             if not files:

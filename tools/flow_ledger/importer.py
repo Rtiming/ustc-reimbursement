@@ -60,14 +60,13 @@ def _archive(home, path, relative, digest):
             shutil.copyfile(path, stage)
             if sha256_file(stage) != digest:
                 raise FlowError('复制期间原件发生变化')
-            os.chmod(stage, 0o444)
-            os.link(stage, dest)
+            store.publish_readonly(stage, dest)
         finally:
             stage.unlink(missing_ok=True)
     if not dest.is_file() or sha256_file(dest) != digest:
         raise FlowError('归档副本摘要不一致')
     os.chmod(dest, 0o444)
-    if os.name == 'posix' and dest.stat().st_mode & 0o222:
+    if dest.stat().st_mode & 0o222:
         raise FlowError('归档副本只读权限回读失败')
     return dest
 

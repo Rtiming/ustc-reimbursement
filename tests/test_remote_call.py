@@ -26,6 +26,11 @@ class RemoteCallTests(unittest.TestCase):
         self.config.write_text(json.dumps(self.profiles), encoding='utf-8')
         self.request = {'method': 'services', 'params': {'query': '报销 & "原话"', 'purpose': 'query'}}
 
+    def test_windows_remote_path_explains_unsupported_characters(self):
+        profile = {**self.profiles['windows'], 'tool_root': 'D:/工具 空间/A&B'}
+        with self.assertRaisesRegex(ValueError, '特殊字符.*中文和空格'):
+            ssh_command(profile, 'windows')
+
     def test_windows_and_mac_keep_payload_out_of_commands(self):
         for target, launcher in [('windows', 'reimbursement.cmd'), ('mac', 'reimbursement.sh')]:
             with self.subTest(target=target), patch('remote_call.subprocess.run') as run:
